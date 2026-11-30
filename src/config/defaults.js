@@ -38,10 +38,12 @@ export const DEFAULT_CONFIG = {
   watchedPorts: [3000, 3001, 5173, 3002],
 
   // 改动测试台：把 commit-range-test 派给 T3 Code 跑。provider / model 是 T3 里的
-  // provider 实例 id 和模型 slug；recordsDir 和 skill 的产物目录约定一致
+  // provider 实例 id 和模型 slug；recordsDir 和 skill 的产物目录约定一致；
+  // skillDir 是 commit-range-test 的安装目录（也可直接填 coverage.mjs 的路径）
   rangeTest: {
     provider: "magpie",
     model: "commandcode/deepseek/deepseek-v4.1-flash-fast[1m]",
     recordsDir: "~/test-records",
+    skillDir: "~/.claude/skills/commit-range-test",
   },
 };

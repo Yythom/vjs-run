@@ -39,6 +39,7 @@ import { extractFindings, latestEvidence, sceneNamesIn } from "../src/services/r
 import { parseT3Models } from "../src/services/range-test/t3-models.js";
 import { normalizeConfig, normalizeRangeTest } from "../src/config/normalize.js";
 import { DEFAULT_CONFIG } from "../src/config/defaults.js";
+import { DEFAULT_SKILL_DIR, coverageScriptIn } from "../src/services/range-test/skill-path.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "range-test-"));
 
@@ -240,10 +241,25 @@ test("配置：rangeTest 不会被 normalizeConfig 丢掉；provider / model 要
   assert.deepEqual(normalizeConfig({}).rangeTest, def);
   assert.deepEqual(
     normalizeConfig({ rangeTest: { provider: "cursor", model: "grok-4.7", recordsDir: " ~/tr " } }).rangeTest,
-    { provider: "cursor", model: "grok-4.7", recordsDir: "~/tr" },
+    { provider: "cursor", model: "grok-4.7", recordsDir: "~/tr", skillDir: def.skillDir },
+  );
+  assert.deepEqual(
+    normalizeRangeTest({ skillDir: " ~/.config/magpie/library/skills/commit-range-test " }).skillDir,
+    "~/.config/magpie/library/skills/commit-range-test",
   );
   assert.deepEqual(normalizeRangeTest({ provider: "cursor", model: "" }), def);
   assert.deepEqual(normalizeRangeTest(null), def);
+});
+
+test("skill 路径：目录拼 scripts/coverage.mjs，也能直接填 .mjs；留空回默认", () => {
+  const dir = tmp();
+  assert.equal(coverageScriptIn(dir), path.join(dir, "scripts", "coverage.mjs"));
+  assert.equal(coverageScriptIn("~/skills/crt"), path.join(os.homedir(), "skills", "crt", "scripts", "coverage.mjs"));
+  assert.equal(coverageScriptIn("/a/b/coverage.mjs"), "/a/b/coverage.mjs");
+  assert.equal(
+    coverageScriptIn(""),
+    path.join(os.homedir(), DEFAULT_SKILL_DIR.slice(2), "scripts", "coverage.mjs"),
+  );
 });
 
 // ─── 开测之后 ─────────────────────────────────────────────────────────────────

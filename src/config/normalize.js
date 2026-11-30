@@ -119,7 +119,7 @@ export function normalizeConfig(raw = {}) {
   };
 }
 
-// 改动测试台设置：三项都是字符串，留空就回默认（provider 和 model 要成对才有意义）
+// 改动测试台设置：几项都是字符串，留空就回默认（provider 和 model 要成对才有意义）
 export function normalizeRangeTest(raw = {}) {
   const def = DEFAULT_CONFIG.rangeTest;
   const pick = (v, fallback) => String(v ?? "").trim() || fallback;
@@ -130,5 +130,7 @@ export function normalizeRangeTest(raw = {}) {
     provider: paired ? provider : def.provider,
     model: paired ? model : def.model,
     recordsDir: pick(raw?.recordsDir, def.recordsDir),
+    // skill 的安装位置因机器而异（经常是软链到 ~/.config/magpie/…），允许用户改
+    skillDir: pick(raw?.skillDir, def.skillDir),
   };
 }

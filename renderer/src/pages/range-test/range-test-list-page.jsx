@@ -39,7 +39,7 @@ export default function RangeTestListPage() {
   const skill = useResource(() => window.electronAPI.rangeTestSkill(), []);
   const skillProblem = skill.data?.success
     ? !skill.data.installed
-      ? `没找到 commit-range-test：${skill.data.path} 不存在，先安装这个 skill`
+      ? `没找到 commit-range-test：${skill.data.path} 不存在，先安装这个 skill（装在别处就在「T3 设置」里改 skill 目录）`
       : !skill.data.hasJson
         ? `commit-range-test 的 coverage.mjs 不带 --json（${skill.data.path}），清单显示不了：更新 skill`
         : ""
@@ -70,6 +70,8 @@ export default function RangeTestListPage() {
           onSaved={() => {
             setSettingsOpen(false);
             reload();
+            // skill 目录可能改了，顶部提示要重查
+            skill.reload();
           }}
           onCancel={() => setSettingsOpen(false)}
         />

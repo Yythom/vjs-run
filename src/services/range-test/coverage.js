@@ -2,16 +2,19 @@
 // check --json 给三层覆盖率里的第一层。清单格式只在 skill 里有一处，这里不另写解析器。
 
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { execFile } from "node:child_process";
+import { getConfig } from "../../config/store.js";
+import { coverageScriptIn, DEFAULT_SKILL_DIR } from "./skill-path.js";
 
-const SKILL_SCRIPT = path.join(os.homedir(), ".claude", "skills", "commit-range-test", "scripts", "coverage.mjs");
+/** 配置里的 skill 目录（优先用户设置，其次默认），用于界面提示 */
+export function configuredSkillDir() {
+  return String(getConfig().rangeTest?.skillDir || DEFAULT_SKILL_DIR);
+}
 
 export function locateCoverageScript() {
   try {
     // skill 目录常是软链（实测指向 ~/.config/magpie/library/skills/…），取真实路径
-    return fs.realpathSync(SKILL_SCRIPT);
+    return fs.realpathSync(coverageScriptIn(configuredSkillDir()));
   } catch {
     return null;
   }
@@ -23,7 +26,10 @@ function runCoverage(args, { cwd }) {
   const script = locateCoverageScript();
   if (!script) {
     return Promise.reject(
-      new Error("找不到 commit-range-test 的 coverage.mjs：确认 ~/.claude/skills/commit-range-test 已安装"),
+      new Error(
+        `找不到 commit-range-test 的 coverage.mjs：${coverageScriptIn(configuredSkillDir())} 不存在。` +
+          "装好 skill，或在「T3 设置」里把 skill 目录改成实际位置",
+      ),
     );
   }
   return new Promise((resolve, reject) => {
@@ -62,13 +68,17 @@ export function readStatus({ checklistPath, logPath, mapPath, cwd }) {
 /** skill 是否装好、是不是带 --json 的版本：skill 目录不在版本控制里，被同步覆盖时能马上发现 */
 export function skillInfo() {
   const script = locateCoverageScript();
-  if (!script) return Promise.resolve({ installed: false, hasJson: false, path: SKILL_SCRIPT });
+  const skillDir = configuredSkillDir();
+  if (!script) {
+    return Promise.resolve({ installed: false, hasJson: false, path: coverageScriptIn(skillDir), skillDir });
+  }
   return new Promise((resolve) => {
     execFile(
       process.execPath,
       [script, "--help"],
       { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, timeout: 20_000 },
-      (_err, stdout) => resolve({ installed: true, hasJson: /--json/.test(stdout || ""), path: script }),
+      (_err, stdout) =>
+        resolve({ installed: true, hasJson: /--json/.test(stdout || ""), path: script, skillDir }),
     );
   });
 }

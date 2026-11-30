@@ -10,6 +10,7 @@ const schema = z.object({
   provider: z.string().trim().min(1, "填 T3 里的 provider 实例 id，如 magpie"),
   model: z.string().trim().min(1, "填模型 slug"),
   recordsDir: z.string().trim().min(1, "填产物目录"),
+  skillDir: z.string().trim().min(1, "填 commit-range-test 的安装目录"),
 });
 
 /**
@@ -63,6 +64,11 @@ export default function T3SettingsPanel({ onSaved, onCancel }) {
         )}
       </div>
       {field("recordsDir", "产物目录", "和 commit-range-test 的约定一致，默认 ~/test-records")}
+      {field(
+        "skillDir",
+        "commit-range-test skill 目录",
+        "默认 ~/.claude/skills/commit-range-test；软链也行，也可以直接填 coverage.mjs 的完整路径",
+      )}
       <div className="flex justify-end gap-2">
         <button type="button" className={BTN} onClick={onCancel} disabled={isSubmitting}>
           取消

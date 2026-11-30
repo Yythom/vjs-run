@@ -15,6 +15,7 @@ const DEFAULT_APP_CONFIG = {
     provider: "magpie",
     model: "commandcode/deepseek/deepseek-v4.1-flash-fast[1m]",
     recordsDir: "~/test-records",
+    skillDir: "~/.claude/skills/commit-range-test",
   },
 };
 
