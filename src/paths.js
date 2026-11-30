@@ -20,8 +20,8 @@ export const CLI_ENTRY = path.join(SRC_DIR, "cli", "index.js");
 /** preload 脚本路径（必须 .cjs，Electron 推荐 preload 用 CJS） */
 export const PRELOAD_PATH = path.join(SRC_DIR, "preload.cjs");
 
-/** 应用图标（dev 下设置 dock 图标用；打包后由 electron-builder 直接读 build/icon.icns） */
-export const APP_ICON_PATH = path.join(SRC_DIR, "..", "build", "icon.png");
+/** 应用图标（dev 下设置 dock 图标用；打包用的 .icns 在 package.json 的 build.mac.icon 里指定） */
+export const APP_ICON_PATH = path.join(SRC_DIR, "..", "assets", "icon.png");
 
 /** renderer 打包产物 index.html */
 export const RENDERER_INDEX_HTML = path.join(
