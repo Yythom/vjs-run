@@ -67,6 +67,7 @@
     },
     "mac": {
       "category": "public.app-category.developer-tools",
+      "icon": "assets/icon.icns",
       "target": [
         {
           "target": "dmg",
