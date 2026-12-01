@@ -1,16 +1,43 @@
 import { create } from "zustand";
 import { loadConfig, saveConfig } from "../utils/config-api";
+import {
+  DEFAULT_MOCK_SERVICE_ID,
+  DEFAULT_MOCK_SERVICE_NAME,
+} from "../../../src/mock/service-id.js";
+
+const DEFAULT_MOCK_SERVICE = {
+  id: DEFAULT_MOCK_SERVICE_ID,
+  name: DEFAULT_MOCK_SERVICE_NAME,
+  specPath: "",
+  swaggerServer: "",
+  host: "0.0.0.0",
+  port: 3002,
+  serviceAddress: "",
+  backendBaseUrl: "",
+  mockAll: false,
+  vjToken: "",
+};
 
 const DEFAULT_APP_CONFIG = {
   frontendProjectGroups: [],
+  mockServices: [{ ...DEFAULT_MOCK_SERVICE }],
+  defaultMockServiceId: DEFAULT_MOCK_SERVICE_ID,
   mockSpecPath: "",
   mockSwaggerServer: "",
   mockHost: "0.0.0.0",
   mockPort: 3002,
   mockServiceAddress: "",
+  mockBackendBaseUrl: "",
+  mockAll: false,
   mockVjToken: "",
   sidebarWidth: 248,
   watchedPorts: [3000, 3001, 5173, 3002],
+  rangeTest: {
+    provider: "magpie",
+    model: "commandcode/deepseek/deepseek-v4.1-flash-fast[1m]",
+    recordsDir: "~/test-records",
+    skillDir: "~/.claude/skills/commit-range-test",
+  },
 };
 
 /**
@@ -48,14 +75,63 @@ export const useAppConfigStore = create((set) => ({
 
 // ─── 便捷 API ────────────────────────────────────────────────────────────────
 
-/** 响应式：组件 re-render 跟随 appConfig 变化 */
 export const useAppConfig = () => useAppConfigStore((s) => s.appConfig);
-
-/** 首次 init 是否已完成（拿 config 做表单初值的页面用它决定何时挂载） */
 export const useAppConfigLoaded = () => useAppConfigStore((s) => s.loaded);
 
-/** 稳定函数，可在任意地方调用（不需要 useEffect 包） */
 export const updateAppConfig = (patch) => useAppConfigStore.getState().update(patch);
 export const replaceAppConfig = (cfg) => useAppConfigStore.getState().replace(cfg);
 
-export { DEFAULT_APP_CONFIG };
+// 串行化针对 mockServices 数组的读改写，避免并发修改不同服务时后一次基于旧快照覆盖前一次
+let configWriteChain = Promise.resolve();
+
+function enqueueConfigWrite(task) {
+  const next = configWriteChain.then(task, task);
+  configWriteChain = next.catch(() => {});
+  return next;
+}
+
+/** 更新指定 Mock 服务的配置字段并落盘（走主进程 CLI 基层） */
+export function updateMockServiceConfig(serviceId, patch) {
+  return enqueueConfigWrite(async () => {
+    const result = await window.electronAPI.updateMockService(serviceId, patch);
+    if (!result?.success) {
+      throw new Error(result?.error || "保存 Mock 服务配置失败");
+    }
+    if (result.config) replaceAppConfig(result.config);
+    return result.config;
+  });
+}
+
+/** 新增一个 Mock 服务并落盘（走主进程 CLI 基层） */
+export function addMockServiceConfig(service) {
+  return enqueueConfigWrite(async () => {
+    const result = await window.electronAPI.addMockService(service);
+    if (!result?.success) {
+      throw new Error(result?.error || "新建 Mock 服务失败");
+    }
+    if (result.config) replaceAppConfig(result.config);
+    return result.config;
+  });
+}
+
+/** 设为默认 Mock 服务（走主进程 CLI 基层） */
+export async function setDefaultMockService(serviceId) {
+  const result = await window.electronAPI.setDefaultMockService(serviceId);
+  if (!result?.success) {
+    throw new Error(result?.error || "切换默认 Mock 服务失败");
+  }
+  if (result.config) replaceAppConfig(result.config);
+  return result.config;
+}
+
+/** 删除一个 Mock 服务（走主进程 CLI 基层停掉后台进程并清理其目录） */
+export async function deleteMockServiceConfig(serviceId) {
+  const result = await window.electronAPI.deleteMockService(serviceId);
+  if (!result?.success) {
+    throw new Error(result?.error || "删除 Mock 服务失败");
+  }
+  if (result.config) replaceAppConfig(result.config);
+  return result.config;
+}
+
+export { DEFAULT_APP_CONFIG, DEFAULT_MOCK_SERVICE };

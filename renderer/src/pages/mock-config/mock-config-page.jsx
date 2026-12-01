@@ -1,16 +1,17 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { parseJsonLossless } from "../../../../src/mock/json-lossless.js";
 import clsx from "../../utils/clsx";
 import useMockData from "./use-mock-data";
 import MockRuleList from "./mock-rule-list";
 import MockRuleEditor from "./mock-rule-editor";
 import { formatRelativeTime, ruleKey } from "./utils";
-import { useAppConfig } from "../../stores/app-config-store";
+import { useActiveMockService } from "../../stores/mock-service-store";
 import { refreshMockStatus } from "../../stores/runner-store";
 import { showToast } from "../../utils/toast";
 import useConfirm from "../../hooks/use-confirm";
 import Modal from "../../components/modal";
+import MockServiceSwitcher from "../../components/mock-service-switcher";
 import { isEnterKey } from "../../utils/keyboard";
 import { mockLocalUrl } from "../../utils/mock-url";
 
@@ -63,7 +64,7 @@ function SceneRenameInput({ initialName, onSubmit, onCancel }) {
  * （页面切到场景编辑模式，直接改场景文件）、删除、把当前规则另存为场景。
  * 录制到的场景也在这里应用。
  */
-function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
+function ScenesMenu({ serviceId, onApplied, editingScene, onEdit, onExitEdit, confirm }) {
   const [open, setOpen] = useState(false);
   const [scenes, setScenes] = useState([]);
   const [name, setName] = useState("");
@@ -74,7 +75,7 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
 
   const refresh = async () => {
     try {
-      const result = await window.electronAPI.listMockScenes();
+      const result = await window.electronAPI.listMockScenes(serviceId);
       if (result?.success) {
         setScenes(result.scenes || []);
         setAppliedScene(result.appliedScene || "");
@@ -115,7 +116,7 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
     });
     if (!ok) return;
     setBusy(true);
-    const result = await window.electronAPI.applyMockScene(sceneName);
+    const result = await window.electronAPI.applyMockScene(sceneName, serviceId);
     setBusy(false);
     if (!result?.success) {
       showToast(`应用失败: ${result?.error || "未知错误"}`, "error");
@@ -137,7 +138,7 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
     });
     if (!ok) return false;
     setBusy(true);
-    const result = await window.electronAPI.saveMockScene(sceneName);
+    const result = await window.electronAPI.saveMockScene(sceneName, serviceId);
     setBusy(false);
     if (!result?.success) {
       showToast(`覆盖失败: ${result?.error || "未知错误"}`, "error");
@@ -166,7 +167,7 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
       if (await overwriteScene(existing.name)) setName("");
       return;
     }
-    const result = await window.electronAPI.saveMockScene(trimmed);
+    const result = await window.electronAPI.saveMockScene(trimmed, serviceId);
     if (!result?.success) {
       showToast(`保存失败: ${result?.error || "未知错误"}`, "error");
       return;
@@ -187,7 +188,7 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
       danger: true,
     });
     if (!ok) return;
-    const result = await window.electronAPI.deleteMockScene(sceneName);
+    const result = await window.electronAPI.deleteMockScene(sceneName, serviceId);
     if (!result?.success) {
       showToast(`删除失败: ${result?.error || "未知错误"}`, "error");
       return;
@@ -203,7 +204,7 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
 
   const exportScene = async (sceneName) => {
     setBusy(true);
-    const result = await window.electronAPI.exportMockScene(sceneName);
+    const result = await window.electronAPI.exportMockScene(sceneName, serviceId);
     setBusy(false);
     if (!result?.success) {
       showToast(`导出失败: ${result?.error || "未知错误"}`, "error");
@@ -215,7 +216,7 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
 
   const importScene = async () => {
     setBusy(true);
-    const result = await window.electronAPI.importMockScene();
+    const result = await window.electronAPI.importMockScene(serviceId);
     setBusy(false);
     if (!result?.success) {
       showToast(`导入失败: ${result?.error || "未知错误"}`, "error");
@@ -244,7 +245,7 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
       setRenaming(null);
       return true;
     }
-    const result = await window.electronAPI.renameMockScene(from, to);
+    const result = await window.electronAPI.renameMockScene(from, to, serviceId);
     if (!result?.success) {
       showToast(`重命名失败: ${result?.error || "未知错误"}`, "error");
       return false;
@@ -282,7 +283,10 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
             type="button"
             onClick={async () => {
               try {
-                await window.electronAPI.openMockRulesFolder({ openScenesDir: true });
+                await window.electronAPI.openMockRulesFolder(
+                  { openScenesDir: true },
+                  serviceId,
+                );
               } catch (err) {
                 showToast(`打开文件夹失败: ${err?.message || "未知错误"}`, "error");
               }
@@ -670,32 +674,47 @@ function ScenesMenu({ onApplied, editingScene, onEdit, onExitEdit, confirm }) {
   );
 }
 
-export default function MockConfigPage() {
-  const config = useAppConfig();
-  // 请求历史页通过 location.state.draft 传入预填的规则草稿（method/path/status/responseJson）。
-  // response 是 JSON 文本（路由 state 要结构化克隆，放不下雪花 ID 的 rawJSON 包装），这里无损还原
-  const draftState = useLocation().state?.draft || null;
+function MockConfigContent({ service }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  // 请求历史页通过 location.state.draft 传入预填的规则草稿；只消费属于当前服务的草稿，
+  // 避免切换到其它服务时把上一个服务的草稿弹窗重新带出来
+  const rawDraft = location.state?.draft || null;
+  const draftState =
+    rawDraft && (!rawDraft.serviceId || rawDraft.serviceId === service.id)
+      ? rawDraft
+      : null;
   const draft = useMemo(() => {
     if (!draftState) return null;
-    const { responseJson, ...rest } = draftState;
+    const { responseJson, serviceId: _sid, ...rest } = draftState;
     return responseJson === undefined ? rest : { ...rest, response: parseJsonLossless(responseJson) };
   }, [draftState]);
   const [selectedKey, setSelectedKey] = useState(draft ? DRAFT_KEY : "");
+
+  const clearDraftState = () => {
+    if (location.state?.draft) {
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  };
+
+  const closeEditor = () => {
+    if (selectedKey === DRAFT_KEY) clearDraftState();
+    setSelectedKey("");
+  };
   // 非空时进入场景编辑模式：列表 / 编辑器读写 scenes/<名字>.json 而非活动规则
   const [editingScene, setEditingScene] = useState(null);
 
   const { routes, rules, rulesFile, loading, load, saveRules } = useMockData({
-    config,
+    service,
     onToast: showToast,
     editingScene,
   });
 
   const { confirm, confirmDialog } = useConfirm();
 
-  // 右上角「刷新」：除了重拉规则与路由，顺带重新检查 mock 运行状态（app 开着时用命令行启动的也能接上）
   const handleRefresh = () => {
     load();
-    refreshMockStatus();
+    refreshMockStatus(service.id);
   };
 
   // Editor 上报的「有未保存改动」。切换选中项前用它拦截，避免静默丢失。
@@ -748,7 +767,7 @@ export default function MockConfigPage() {
         exitSceneEdit();
         return;
       }
-      const result = await window.electronAPI.applyMockScene(sceneName);
+      const result = await window.electronAPI.applyMockScene(sceneName, service.id);
       if (!result?.success) {
         showToast(`应用失败: ${result?.error || "未知错误"}`, "error");
         return;
@@ -863,6 +882,7 @@ export default function MockConfigPage() {
     const saved = await saveRules(nextRules);
     if (!saved) return false;
     editorDirtyRef.current = false;
+    if (selectedKey === DRAFT_KEY) clearDraftState();
     setSelectedKey(newKey);
     showToast(
       editingScene ? `规则已保存到场景「${editingScene}」` : "Mock 规则已保存",
@@ -966,13 +986,14 @@ export default function MockConfigPage() {
   const openRulesFolder = async () => {
     const result = await window.electronAPI.openMockRulesFolder(
       editingScene || undefined,
+      service.id,
     );
     if (!result?.success) {
       showToast(`打开文件夹失败: ${result?.error || "未知错误"}`, "error");
     }
   };
 
-  const mockBaseUrl = mockLocalUrl(config?.mockHost, config?.mockPort);
+  const mockBaseUrl = mockLocalUrl(service?.host, service?.port);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-base">
@@ -980,6 +1001,7 @@ export default function MockConfigPage() {
         <div className="min-w-0">
           <div className="text-sm font-semibold text-slate-900 flex items-center gap-2">
             Mock 配置
+            <MockServiceSwitcher />
             {editingScene && (
               <span
                 title={editingScene}
@@ -1025,6 +1047,7 @@ export default function MockConfigPage() {
             </button>
           )}
           <ScenesMenu
+            serviceId={service.id}
             onApplied={load}
             editingScene={editingScene}
             onEdit={enterSceneEdit}
@@ -1086,7 +1109,7 @@ export default function MockConfigPage() {
       {Boolean(selectedKey) && (
         <Modal
           open
-          onClose={() => guardSwitch(() => setSelectedKey(""))}
+          onClose={() => guardSwitch(closeEditor)}
           srOnly={false}
           title={
             selectedItem
@@ -1099,11 +1122,12 @@ export default function MockConfigPage() {
         >
           <MockRuleEditor
             key={selectedKey}
+            serviceId={service.id}
             rule={selectedItem?.rule}
             route={selectedItem?.route}
             hasSavedRule={hasSavedRule}
             mockBaseUrl={mockBaseUrl}
-            backendBaseUrl={config?.mockBackendBaseUrl}
+            backendBaseUrl={service?.backendBaseUrl}
             onSubmit={saveRule}
             onDelete={deleteRule}
             onDirtyChange={handleDirtyChange}
@@ -1114,4 +1138,11 @@ export default function MockConfigPage() {
       {confirmDialog}
     </div>
   );
+}
+
+export default function MockConfigPage() {
+  const activeService = useActiveMockService();
+  if (!activeService) return null;
+  // key={activeService.id}：切换服务时自然重置场景编辑态与选中项
+  return <MockConfigContent key={activeService.id} service={activeService} />;
 }

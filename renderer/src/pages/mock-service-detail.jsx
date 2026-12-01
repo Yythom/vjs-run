@@ -1,11 +1,13 @@
+import { useParams } from "react-router";
 import LogWindowWrapper from "../components/log-window-wrapper";
 import DetailPanel from "./detail-panel";
-import { MOCK_ID } from "../constants";
-import { useAppConfig } from "../stores/app-config-store";
+import { useAppConfig, useAppConfigLoaded } from "../stores/app-config-store";
+import { useActiveMockService } from "../stores/mock-service-store";
 import { startMock, stopMock } from "../stores/runner-store";
 import { useStatus } from "../stores/status-store";
 import * as logStore from "../stores/log-store";
 import { mockLocalUrl } from "../utils/mock-url";
+import { mockPaneId } from "../../../src/mock/service-id.js";
 
 const MOCK_STATUS_LABELS = {
   running: "运行中",
@@ -15,21 +17,35 @@ const MOCK_STATUS_LABELS = {
 };
 
 export default function MockServiceDetail() {
+  const { serviceId } = useParams();
   const appConfig = useAppConfig();
-  const status = useStatus(MOCK_ID);
+  const configLoaded = useAppConfigLoaded();
+  const activeService = useActiveMockService();
+  const effectiveId = serviceId || activeService?.id;
+  // 副窗口刚打开、appConfig 尚未加载完时，优先按 URL 里的 serviceId 定位 paneId，
+  // 避免首帧误回退到默认服务拉错日志与状态
+  const matchedService = serviceId
+    ? (appConfig.mockServices || []).find((s) => s.id === serviceId) || null
+    : activeService;
+  const isDeleted = Boolean(serviceId && configLoaded && !matchedService);
 
-  const isActive = status === "running" || status === "starting";
+  const paneId = mockPaneId(effectiveId);
+  const status = useStatus(paneId);
+  const route = effectiveId ? `/mock-service/${effectiveId}` : "/mock-service";
+
   const detail = {
-    name: "Swagger Mock 服务",
-    filter: appConfig.mockSpecPath || "—",
-    logTitle: `swagger-mock — ${mockLocalUrl(appConfig.mockHost, appConfig.mockPort)}`,
+    name: matchedService?.name || (isDeleted ? `${effectiveId}（已删除）` : effectiveId) || "Swagger Mock 服务",
+    filter: matchedService?.specPath || "—",
+    logTitle: matchedService
+      ? `${matchedService.name} — ${mockLocalUrl(matchedService.host, matchedService.port)}`
+      : `${effectiveId || "swagger-mock"}`,
     status,
     label: MOCK_STATUS_LABELS[status] || MOCK_STATUS_LABELS.stopped,
     badgeClass: status === "running" ? "mock-running" : status,
   };
 
   return (
-    <LogWindowWrapper title="Mock 服务日志" route="/mock-service">
+    <LogWindowWrapper title={`${detail.name} 日志`} route={route}>
       {({ isModal, handleClose, handleOpenWindow }) => {
         const extraActions = isModal ? (
           <button
@@ -59,15 +75,31 @@ export default function MockServiceDetail() {
 
         return (
           <DetailPanel
-            paneKey={MOCK_ID}
+            paneKey={paneId}
             detail={detail}
             isModal={isModal}
             primaryAction={
-              isActive
-                ? { label: "停止 mock", variant: "stop", onClick: stopMock }
-                : { label: "启动 mock", variant: "mock-start", onClick: startMock }
+              status === "starting"
+                ? {
+                    label: "启动中…",
+                    variant: "stop",
+                    disabled: true,
+                    onClick: () => {},
+                  }
+                : status === "running"
+                  ? {
+                      label: "停止 mock",
+                      variant: "stop",
+                      onClick: () => stopMock(effectiveId),
+                    }
+                  : {
+                      label: "启动 mock",
+                      variant: "mock-start",
+                      disabled: isDeleted,
+                      onClick: () => startMock(effectiveId),
+                    }
             }
-            onClearLog={() => logStore.clear(MOCK_ID)}
+            onClearLog={() => logStore.clear(paneId)}
             extraActions={extraActions}
           />
         );

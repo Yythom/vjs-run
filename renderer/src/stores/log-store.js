@@ -75,6 +75,9 @@ export function subscribe(id, fn) {
 // __WIRED__ 防止重复 attach（实际上 vite 不会反复求值不变模块，但保险）。
 
 if (typeof window !== "undefined" && window.electronAPI && !window.__LOG_STORE_WIRED__) {
-  window.electronAPI.onProcessLog(({ projectId, data }) => append(projectId, data));
+  window.electronAPI.onProcessLog(({ projectId, data }) => {
+    if (data === null) clear(projectId);
+    else append(projectId, data);
+  });
   window.__LOG_STORE_WIRED__ = true;
 }

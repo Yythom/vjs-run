@@ -21,6 +21,7 @@ export function readAppliedScene(rulesFile) {
 }
 
 export function recordAppliedScene(rulesFile, name) {
+  fs.mkdirSync(path.dirname(rulesFile), { recursive: true });
   const marker = { name, appliedAt: Date.now() };
   fs.writeFileSync(
     appliedSceneFile(rulesFile),

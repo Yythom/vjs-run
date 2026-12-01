@@ -80,8 +80,9 @@ export default function DetailPanel({
             <button
               type="button"
               onClick={primaryAction.onClick}
+              disabled={primaryAction.disabled}
               className={clsx(
-                "inline-flex items-center gap-1.5 px-3 py-1 rounded-md border text-xs font-semibold cursor-pointer transition-all shadow-2xs",
+                "inline-flex items-center gap-1.5 px-3 py-1 rounded-md border text-xs font-semibold cursor-pointer transition-all shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed",
                 primaryAction.variant === "stop"
                   ? "bg-red-50 text-red-700 border-red-200 hover:bg-red-100"
                   : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100",

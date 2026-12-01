@@ -1,6 +1,7 @@
 packages:
   - "renderer"
 
-onlyBuiltDependencies:
-  - electron
-  - electron-winstaller
+allowBuilds:
+  electron: true
+  electron-winstaller: true
+  esbuild: true

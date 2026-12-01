@@ -14,7 +14,9 @@ import {
   useMockRecording,
 } from "../stores/mock-recording-store";
 import { useStatus } from "../stores/status-store";
-import { MOCK_ID } from "../constants";
+import { useActiveMockService } from "../stores/mock-service-store";
+import MockServiceSwitcher from "../components/mock-service-switcher";
+import { mockPaneId } from "../../../src/mock/service-id.js";
 import { prettyJson } from "./mock-config/utils";
 import { showToast } from "../utils/toast";
 import Modal from "../components/modal";
@@ -303,7 +305,7 @@ function defaultSceneName() {
  * 批量「存入场景」弹窗：新建一个场景，或选一个已有场景把选中接口按
  * method + path 覆盖进去（场景里的其它规则保留）。
  */
-function SaveToSceneModal({ entries, onClose, onSaved }) {
+function SaveToSceneModal({ serviceId, entries, onClose, onSaved }) {
   const [mode, setMode] = useState("create");
   const [name, setName] = useState(defaultSceneName);
   const [scenes, setScenes] = useState([]);
@@ -312,10 +314,10 @@ function SaveToSceneModal({ entries, onClose, onSaved }) {
 
   // 只在挂载时拉一次场景列表（父组件按 open 条件挂载，每次打开都是新实例）
   useEffect(() => {
-    window.electronAPI.listMockScenes().then((result) => {
+    window.electronAPI.listMockScenes(serviceId).then((result) => {
       setScenes(result?.scenes || []);
     });
-  }, []);
+  }, [serviceId]);
 
   const rules = entries.map(historyEntryToRule).filter(Boolean);
   const skipped = entries.length - rules.length;
@@ -329,6 +331,7 @@ function SaveToSceneModal({ entries, onClose, onSaved }) {
       sceneName,
       JSON.stringify(rules),
       mode === "create" ? "create" : "merge",
+      serviceId,
     );
     setSaving(false);
     if (!result?.success) {
@@ -464,9 +467,9 @@ function SaveToSceneModal({ entries, onClose, onSaved }) {
  * 录制控件：未录制时是「⏺ 录制」按钮（mock 未运行则禁用）；
  * 点击后就地展开场景名输入；录制中变成红色停止按钮 + 实时计数。
  */
-function RecordingControl() {
-  const recording = useMockRecording();
-  const mockStatus = useStatus(MOCK_ID);
+function RecordingControl({ serviceId }) {
+  const recording = useMockRecording(serviceId);
+  const mockStatus = useStatus(mockPaneId(serviceId));
   const [configuring, setConfiguring] = useState(false);
   const [name, setName] = useState("");
   const [excludeMock, setExcludeMock] = useState(false);
@@ -481,7 +484,7 @@ function RecordingControl() {
   const start = async () => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    const result = await startMockRecording(trimmed, excludeMock);
+    const result = await startMockRecording(trimmed, excludeMock, serviceId);
     if (!result?.success) {
       showToast(`开始录制失败: ${result?.error || "未知错误"}`, "error");
       return;
@@ -496,7 +499,7 @@ function RecordingControl() {
   };
 
   const stop = async () => {
-    const result = await stopMockRecording();
+    const result = await stopMockRecording(serviceId);
     if (!result?.success) {
       showToast(`停止失败: ${result?.error || "未知错误"}`, "error");
       return;
@@ -599,7 +602,7 @@ function RecordingControl() {
   );
 }
 
-function HistoryDetail({ entry }) {
+function HistoryDetail({ serviceId, entry }) {
   const navigate = useNavigate();
 
   if (!entry) {
@@ -618,6 +621,7 @@ function HistoryDetail({ entry }) {
     navigate("/mock-config", {
       state: {
         draft: {
+          serviceId,
           method: entry.method,
           // 命中过 route 的用带 {param} 的模板路径，规则能覆盖同类请求
           path: entry.matchedPath || entry.path,
@@ -730,8 +734,9 @@ function HistoryDetail({ entry }) {
   );
 }
 
-export default function MockHistoryPage() {
-  const entries = useMockHistory();
+function MockHistoryContent({ service }) {
+  const serviceId = service.id;
+  const entries = useMockHistory(serviceId);
   const [selectedId, setSelectedId] = useState(null);
   const [filter, setFilter] = useState("all");
   const [keyword, setKeyword] = useState("");
@@ -741,8 +746,8 @@ export default function MockHistoryPage() {
 
   // 打开面板时全量拉一次（历史 + 录制状态），补齐打开前 / 窗口刷新前的状态；之后靠事件推送
   const { loading } = useResource(
-    () => Promise.all([loadMockHistory(), loadMockRecording()]),
-    [],
+    () => Promise.all([loadMockHistory(serviceId), loadMockRecording(serviceId)]),
+    [serviceId],
   );
 
   // 输入框即时响应，列表过滤延后一拍（与规则列表的搜索一致）
@@ -773,7 +778,7 @@ export default function MockHistoryPage() {
   };
 
   const handleClear = async () => {
-    const result = await clearMockHistory();
+    const result = await clearMockHistory(serviceId);
     if (!result?.success) {
       showToast(`清空失败: ${result?.error || "未知错误"}`, "error");
       return;
@@ -787,13 +792,16 @@ export default function MockHistoryPage() {
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-base">
       <header className="h-[50px] shrink-0 flex items-center gap-3 px-4 border-b border-border">
         <div>
-          <div className="text-sm font-semibold text-slate-900">请求历史</div>
+          <div className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            请求历史
+            <MockServiceSwitcher />
+          </div>
           <div className="text-[11px] text-slate-500">
-            mock server 最近 {entries.length} 条请求
+            {service.name} 最近 {entries.length} 条请求
           </div>
         </div>
         <div className="ml-auto flex items-center gap-2">
-          <RecordingControl />
+          <RecordingControl serviceId={serviceId} />
           <div className="flex items-center rounded-md border border-border overflow-hidden">
             {FILTERS.map((item) => (
               <button
@@ -876,7 +884,7 @@ export default function MockHistoryPage() {
               {loading
                 ? "加载中…"
                 : entries.length === 0
-                  ? "还没有请求记录。启动 mock 后，经过它的每个请求都会出现在这里。"
+                  ? "还没有请求记录。启动该 mock 服务后，经过它的每个请求都会出现在这里。"
                   : "没有匹配当前筛选的请求"}
             </div>
           )}
@@ -893,11 +901,12 @@ export default function MockHistoryPage() {
           </div>
         </div>
 
-        <HistoryDetail entry={selected} />
+        <HistoryDetail serviceId={serviceId} entry={selected} />
       </div>
 
       {savingScene && (
         <SaveToSceneModal
+          serviceId={serviceId}
           entries={checkedEntries}
           onClose={() => setSavingScene(false)}
           onSaved={() => {
@@ -908,4 +917,11 @@ export default function MockHistoryPage() {
       )}
     </div>
   );
+}
+
+export default function MockHistoryPage() {
+  const activeService = useActiveMockService();
+  if (!activeService) return null;
+  // key={activeService.id}：切换服务时自然重置筛选与勾选状态
+  return <MockHistoryContent key={activeService.id} service={activeService} />;
 }

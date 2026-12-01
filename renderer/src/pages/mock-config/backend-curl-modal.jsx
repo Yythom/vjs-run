@@ -4,7 +4,8 @@ import Modal from "../../components/modal";
 import JsonEditor from "../../components/json-editor";
 import useResource from "../../hooks/use-resource";
 import { showToast } from "../../utils/toast";
-import { useAppConfig, updateAppConfig } from "../../stores/app-config-store";
+import { useAppConfig, updateMockServiceConfig } from "../../stores/app-config-store";
+import { findMockService } from "../../../../src/mock/service-id.js";
 
 function parseQueryParams(text) {
   const params = JSON.parse(text || "{}");
@@ -251,35 +252,43 @@ export default function BackendCurlModal({
   method,
   path,
   baseUrl,
+  serviceId,
   onClose,
   onViewLogs,
   initialParams,
   initialBody,
 }) {
   const config = useAppConfig();
-  const vjToken = config.mockVjToken || "";
+  const service = findMockService(config, serviceId);
+  const resolvedServiceId = service?.id || serviceId;
+  const savedVjToken = service?.vjToken || "";
+  const [vjToken, setEditedVjToken] = useEditableValue(savedVjToken);
   const modeConfig = MODE_CONFIG[mode] || MODE_CONFIG.backend;
+
+  const persistVjToken = async (rawToken) => {
+    const trimmed = String(rawToken || "").trim();
+    if (!resolvedServiceId || trimmed === savedVjToken) return;
+    await updateMockServiceConfig(resolvedServiceId, { vjToken: trimmed });
+  };
 
   const handleViewLogs = () => {
     if (onViewLogs) {
       onViewLogs();
     } else if (window.electronAPI?.openWindow) {
-      window.electronAPI.openWindow("/mock-service");
+      window.electronAPI.openWindow(
+        resolvedServiceId ? `/mock-service/${resolvedServiceId}` : "/mock-service",
+      );
     }
   };
 
   const requestMethod = String(method || "GET").toUpperCase();
 
-  // 推荐数据只是「预填」，不是发请求的前提：spec 外的自定义路径查不到 schema，
-  // 这里降级成空 body / 空 params 并给个提示，而不是把整个面板置成错误态。
   const { data, loading } = useResource(async () => {
-    // If initial params are provided, we don't need to load recommendations
     if (initialParams || initialBody) return null;
-    // 用「请求侧」schema 预填：body 取 requestBody 采样，params 取 in=query 的参数示例。
-    // 不要用 previewMockResponse——那生成的是响应体（还套了 code/rc/data 信封）。
     const result = await window.electronAPI.getMockRequestSchema({
       method: requestMethod,
       path,
+      serviceId: resolvedServiceId,
     });
     if (!result?.success) {
       return {
@@ -298,7 +307,7 @@ export default function BackendCurlModal({
       body: result.body?.sample ? JSON.stringify(result.body.sample, null, 2) : "",
       params: JSON.stringify(queryParams, null, 2),
     };
-  }, [requestMethod, path, initialParams, initialBody]);
+  }, [requestMethod, path, resolvedServiceId, initialParams, initialBody]);
   const recommendWarning = data?.warning || "";
 
   const generatedBody = toEditorText(initialBody, data?.body || "");
@@ -308,10 +317,7 @@ export default function BackendCurlModal({
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [resultText, setResultText] = useState("");
-  // { status, timeMs, source, rule, variant }：mock server 通过 x-mock-* 响应头回传
   const [resultMeta, setResultMeta] = useState(null);
-  // 白名单：只有这几种方法才展示并发送请求 body，
-  // GET/HEAD/OPTIONS/TRACE 一律不带（避免给不支持 body 的方法塞 payload）
   const hasRequestBody = BODY_METHODS.includes(requestMethod);
 
   const handleImportCurlText = (curlText) => {
@@ -319,7 +325,10 @@ export default function BackendCurlModal({
       const result = parseCurlText(curlText);
       if (result.params) setParamsText(result.params);
       if (result.body && hasRequestBody) setEditedBody(result.body);
-      if (result.vjToken) updateAppConfig({ mockVjToken: result.vjToken });
+      if (result.vjToken && resolvedServiceId) {
+        setEditedVjToken(result.vjToken);
+        updateMockServiceConfig(resolvedServiceId, { vjToken: result.vjToken });
+      }
       showToast("cURL 解析成功，已自动提取参数并填充", "success");
       return true;
     } catch (err) {
@@ -354,7 +363,7 @@ export default function BackendCurlModal({
       path,
       params,
       body: requestBody,
-      vjToken,
+      vjToken: vjToken.trim(),
     };
   };
 
@@ -370,11 +379,13 @@ export default function BackendCurlModal({
     setResultText("");
     setResultMeta(null);
     try {
+      await persistVjToken(vjToken);
       const result = await modeConfig.execApi({
         method: requestMethod,
         path,
         params: args.params,
         body: args.body,
+        serviceId: resolvedServiceId,
       });
       if (!result?.success) throw new Error(result?.error || "curl 执行失败");
       setResultText(result.output || "curl 已完成（无输出）");
@@ -458,15 +469,16 @@ export default function BackendCurlModal({
         {/* token 是全局配置，不依赖推荐数据，loading 期间也保持可编辑 */}
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-semibold text-slate-700">
-            全局 VJTOKEN 参数{" "}
+            服务 VJTOKEN 参数{" "}
             <span className="text-slate-400 font-normal">
-              (用于后端调试接口登录鉴权)
+              (仅作用于当前服务后端调试鉴权)
             </span>
           </label>
           <input
             type="text"
             value={vjToken}
-            onChange={(e) => updateAppConfig({ mockVjToken: e.target.value })}
+            onChange={(e) => setEditedVjToken(e.target.value)}
+            onBlur={() => persistVjToken(vjToken).catch(() => {})}
             placeholder="请输入 VJTOKEN（如未登录或无需鉴权可留空）"
             className="w-full bg-card border border-border rounded-md px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-slate-500 transition-colors font-mono"
           />

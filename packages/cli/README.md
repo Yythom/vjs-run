@@ -2,7 +2,7 @@
 
 vjtools 的接口 mock 服务命令行版。**不装 vjtools app 也能用**：根据 OpenAPI / Swagger 文档起 mock、按规则和场景定制返回、未命中的请求转发真后端、查每条请求走了哪条路。
 
-装了 app 的话，两边共用同一份配置、规则和场景，mock 也是同一个后台进程：app 里点「启动」和 `vjtools mock start` 起的是同一个，app 退出 mock 不停，下次打开 app 自动接上。
+装了 app 的话，两边共用同一份配置、规则和场景，支持同时运行多个独立 Mock 服务；同一服务在 app 里点「启动」和 `vjtools mock start` 起的是同一个后台进程，app 退出 mock 不停，下次打开 app 自动接上。
 
 ## 安装
 
@@ -32,6 +32,11 @@ vjtools mock start
 
 | 命令 | 说明 |
 |---|---|
+| `vjtools mock ls [--json]` | 列出全部 Mock 服务、默认标记、端口、运行状态与端口占用 |
+| `vjtools mock add [名称] [参数]` | 新建 Mock 服务（自动分配唯一 ID 和不冲突端口；支持 `--id`/`--name`/`--copy-from`/`--default` 及配置参数） |
+| `vjtools mock rm <ID或名称> [--json]` | 删除指定 Mock 服务（自动停机并清理其隔离资产目录，至少保留 1 个） |
+| `vjtools mock use <ID或名称> [--json]` | 切换默认 Mock 服务（不传 `--service` 时的目标） |
+| `vjtools mock init [参数]` | 首次使用：初始化数据目录；配了 `--swagger-server` 时顺带生成 spec |
 | `vjtools mock start` / `stop` / `restart` | 后台启停 |
 | `vjtools mock status [--json]` | 运行状态；未运行时退出码为 3 |
 | `vjtools mock logs [-n 50] [-f]` | 后台日志 |
@@ -42,11 +47,27 @@ vjtools mock start
 | `vjtools mock history [--path 关键词] [--kind mock\|proxy\|miss]` | 最近的请求，以及每条是 mock 还是代理 |
 | `vjtools mock history --id <编号>` | 单条请求的请求体 / 响应体 |
 | `vjtools mock reset-sequence` | 按次返回的计数清零，下一次请求从第 1 项开始 |
-| `vjtools mock config [参数]` | 查看 / 修改配置，运行中的 mock 会自动重启生效 |
+| `vjtools mock config [参数]` | 查看 / 修改配置（含 `--name` 改名），运行中的目标服务会自动重启生效 |
 | `vjtools mock gen` | 从 Swagger 源服务器重新生成 OpenAPI JSON |
 | `vjtools mock rule <子命令>` | 增删改规则、变体、按次返回、场景，见下表 |
 
-`status`、`routes`、`describe`、`history`、`config` 都支持 `--json` 输出。完整参数见 `vjtools mock --help`。
+`ls`、`add`、`rm`、`use`、`status`、`routes`、`describe`、`history`、`config` 都支持 `--json` 输出。完整参数见 `vjtools mock --help`。
+
+### 多服务（`--service`）
+
+配置了多个 Mock 服务时，除 `ls`/`add`/`rm`/`use` 外的全部 `mock` 与 `mock rule` 命令均支持 `-s, --service <ID或名称>`（也可设置环境变量 `VJTOOLS_MOCK_SERVICE`），不传则操作默认服务：
+
+```bash
+vjtools mock ls                                           # 查看所有服务 ID、名称、端口与状态
+vjtools mock add 运营端 --id svc-b --port 3003             # 新建独立 Mock 服务（也可 --copy-from default 复制）
+vjtools mock use svc-b                                    # 设为默认服务
+vjtools mock --service svc-b start                        # 独立启动指定服务
+vjtools mock --service svc-b rule list                    # 查看该服务的规则
+vjtools mock rm svc-b                                     # 停机并删除该服务及其隔离目录
+VJTOOLS_MOCK_SERVICE=svc-b vjtools mock history --limit 5 # 环境变量指定整组命令的目标服务
+```
+
+默认服务（`default`）的数据在 `mock-assets/` 与 `logs/mock-cli.log`；其余服务各自隔离在 `mock-assets/services/<id>/`、`mock-specs/<id>/` 与 `logs/mock-<id>.log`。
 
 ### `vjtools mock rule` 子命令
 

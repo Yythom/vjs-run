@@ -3,12 +3,14 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import PageShell from "../components/page-shell";
+import MockServiceSwitcher from "../components/mock-service-switcher";
 import clsx from "../utils/clsx";
 import {
-  updateAppConfig,
+  updateMockServiceConfig,
   useAppConfig,
   useAppConfigStore,
 } from "../stores/app-config-store";
+import { useActiveMockService } from "../stores/mock-service-store";
 import { generateMockSpec, useGeneratingMockSpec } from "../stores/runner-store";
 import useConfirm from "../hooks/use-confirm";
 import useModalNav from "../hooks/use-modal-nav";
@@ -20,7 +22,7 @@ function isAbsoluteSpecDir(value) {
 }
 
 // 监听地址只填地址本身（与命令行 --host 同一规则）：[::1] 去掉方括号；
-// 带协议 / 路径 / 空白的，或只有一个冒号的「地址:端口」都不行，否则 mock 起不来、访问地址也拼不对
+// 带协议 / 路径 / 空白的，或只有一个冒号的「地址:端口」都不行
 function normalizeMockHost(value) {
   const host = value.trim();
   return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
@@ -34,22 +36,29 @@ function isValidMockHost(value) {
 }
 
 const settingsSchema = z.object({
-  mockSpecPath: z
+  name: z.string().refine((v) => v.trim().length > 0, {
+    message: "服务名称不能为空",
+  }),
+  specPath: z
     .string()
-    .refine((v) => isAbsoluteSpecDir(v.trim()), {
-      message: "OpenAPI JSON 路径必须是绝对目录",
+    .refine((v) => v.trim() === "" || isAbsoluteSpecDir(v.trim()), {
+      message: "OpenAPI JSON 路径必须是绝对目录（可留空稍后填写）",
     }),
-  mockSwaggerServer: z.string(),
-  mockHost: z.string().refine(isValidMockHost, {
+  swaggerServer: z.string(),
+  host: z.string().refine(isValidMockHost, {
     message: "只填地址本身，不带协议和端口（如 0.0.0.0、127.0.0.1、::1）",
   }),
-  mockPort: z
+  port: z
     .string()
-    .refine((v) => v.trim() !== "" && Number.isInteger(Number(v.trim())), {
-      message: "端口必须是整数",
+    .refine((v) => {
+      const t = v.trim();
+      const n = Number(t);
+      return /^\d+$/.test(t) && n > 0 && n <= 65535;
+    }, {
+      message: "端口必须是 1–65535 的整数",
     }),
-  mockServiceAddress: z.string(),
-  mockBackendBaseUrl: z.string(),
+  serviceAddress: z.string(),
+  backendBaseUrl: z.string(),
   mockAll: z.boolean(),
 });
 
@@ -61,13 +70,11 @@ function FieldError({ message }) {
 const INPUT_CLS =
   "w-full bg-card border border-border rounded-md px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-slate-500 transition-colors";
 
-export default function SettingsPage() {
+function SettingsServiceForm({ service }) {
   const openModal = useModalNav();
   const { confirm, confirmDialog } = useConfirm();
+  const appConfig = useAppConfig();
 
-  // 配置已经在 store 里（app 启动时 init 拉过一次），直接同步取一次作为初始值。
-  // 用 getState() 而不是 useAppConfig()，避免 store 变化时把用户正在编辑的表单 reset。
-  const cfg = useAppConfigStore.getState().appConfig;
   const {
     register,
     handleSubmit,
@@ -82,56 +89,55 @@ export default function SettingsPage() {
   } = useForm({
     resolver: zodResolver(settingsSchema),
     defaultValues: {
-      mockSpecPath: cfg.mockSpecPath || "",
-      mockSwaggerServer: cfg.mockSwaggerServer || "",
-      mockHost: cfg.mockHost || "0.0.0.0",
-      mockPort: String(cfg.mockPort || 3002),
-      mockServiceAddress: cfg.mockServiceAddress || "",
-      mockBackendBaseUrl: cfg.mockBackendBaseUrl || "",
-      mockAll: Boolean(cfg.mockAll),
+      name: service.name || "",
+      specPath: service.specPath || "",
+      swaggerServer: service.swaggerServer || "",
+      host: service.host || "0.0.0.0",
+      port: String(service.port || 3002),
+      serviceAddress: service.serviceAddress || "",
+      backendBaseUrl: service.backendBaseUrl || "",
+      mockAll: Boolean(service.mockAll),
     },
   });
-  const generating = useGeneratingMockSpec();
+  const generating = useGeneratingMockSpec(service.id);
 
   // 配置被外部改写（如 AI 走 CLI 改了地址）时，把用户没动过的字段同步成新值；
   // 用户正在改的字段保持原样，免得把输入冲掉。
-  const liveConfig = useAppConfig();
   useEffect(() => {
     const synced = {
-      mockSpecPath: liveConfig.mockSpecPath || "",
-      mockSwaggerServer: liveConfig.mockSwaggerServer || "",
-      mockHost: liveConfig.mockHost || "0.0.0.0",
-      mockPort: String(liveConfig.mockPort || 3002),
-      mockServiceAddress: liveConfig.mockServiceAddress || "",
-      mockBackendBaseUrl: liveConfig.mockBackendBaseUrl || "",
-      mockAll: Boolean(liveConfig.mockAll),
+      name: service.name || "",
+      specPath: service.specPath || "",
+      swaggerServer: service.swaggerServer || "",
+      host: service.host || "0.0.0.0",
+      port: String(service.port || 3002),
+      serviceAddress: service.serviceAddress || "",
+      backendBaseUrl: service.backendBaseUrl || "",
+      mockAll: Boolean(service.mockAll),
     };
     for (const [field, value] of Object.entries(synced)) {
       if (!getFieldState(field).isDirty && getValues(field) !== value) {
         resetField(field, { defaultValue: value });
       }
     }
-  }, [liveConfig, getFieldState, getValues, resetField]);
+  }, [service, getFieldState, getValues, resetField]);
 
-  // 独立操作：先把表单里的目录 + 源服务器地址落盘（生成逻辑读的是已保存配置），再触发生成
+  // 独立操作：先把表单里的目录 + 源服务器地址落盘到当前服务，再触发生成
   const handleGenerate = async () => {
     if (generating) return;
 
-    const nextMockSpecPath = getValues("mockSpecPath").trim();
-    const nextMockSwaggerServer = getValues("mockSwaggerServer").trim();
+    const nextSpecPath = getValues("specPath").trim();
+    const nextSwaggerServer = getValues("swaggerServer").trim();
 
-    if (!nextMockSwaggerServer) {
+    if (!nextSwaggerServer) {
       showToast("请先填写 Swagger 源服务器地址", "warning");
       return;
     }
-    if (!isAbsoluteSpecDir(nextMockSpecPath)) {
+    if (!isAbsoluteSpecDir(nextSpecPath)) {
       showToast("OpenAPI JSON 路径必须是绝对目录", "warning");
       return;
     }
 
-    // 生成会覆盖目录里的各服务 json。目录里若还有别的文件，多半是路径填错了（填成了
-    // 某个真实工程目录），先让用户确认一次。
-    const dirInfo = await window.electronAPI.inspectSpecDir(nextMockSpecPath);
+    const dirInfo = await window.electronAPI.inspectSpecDir(nextSpecPath);
     if (!dirInfo?.success) {
       showToast(`检查目录失败: ${dirInfo?.error || "未知错误"}`, "error");
       return;
@@ -140,7 +146,7 @@ export default function SettingsPage() {
       const ok = await confirm({
         title: "这个目录看起来不是专用输出目录",
         message:
-          `${nextMockSpecPath}\n\n` +
+          `${nextSpecPath}\n\n` +
           `目录里有 ${dirInfo.foreignCount} 个与 Mock 无关的文件/文件夹。\n` +
           `生成只会覆盖各服务的 json 与 api-index.json，其他文件不受影响。\n` +
           `确认路径没填错吗？`,
@@ -151,35 +157,32 @@ export default function SettingsPage() {
     }
 
     try {
-      await updateAppConfig({
-        mockSpecPath: nextMockSpecPath,
-        mockSwaggerServer: nextMockSwaggerServer,
+      await updateMockServiceConfig(service.id, {
+        specPath: nextSpecPath,
+        swaggerServer: nextSwaggerServer,
       });
     } catch (error) {
       showToast(`保存配置失败: ${error?.message || String(error)}`, "error");
       return;
     }
-    // 这两个字段已落盘，把基线跟上，避免它们继续被算作「未保存」
-    resetField("mockSpecPath", { defaultValue: nextMockSpecPath });
-    resetField("mockSwaggerServer", { defaultValue: nextMockSwaggerServer });
-    await generateMockSpec();
+    resetField("specPath", { defaultValue: nextSpecPath });
+    resetField("swaggerServer", { defaultValue: nextSwaggerServer });
+    await generateMockSpec(service.id);
   };
 
   const handleSelectDirectory = async () => {
     try {
       const selectedPath = await window.electronAPI.selectDirectory();
       if (selectedPath) {
-        setValue("mockSpecPath", selectedPath, { shouldDirty: true });
+        setValue("specPath", selectedPath, { shouldDirty: true });
       }
     } catch (err) {
       showToast(`选择目录失败: ${err.message}`, "error");
     }
   };
 
-  // 在 Finder 中打开当前填写的目录（未保存也能开，方便生成后立刻查看产物）。
-  // 目录要到生成时才会被创建，所以首次配置后大概率还不存在——问一句要不要现在建。
   const handleOpenDirectory = async () => {
-    const dir = getValues("mockSpecPath").trim();
+    const dir = getValues("specPath").trim();
     if (!dir) {
       showToast("请先填写 OpenAPI JSON 目录", "warning");
       return;
@@ -202,26 +205,51 @@ export default function SettingsPage() {
   };
 
   const handleSave = handleSubmit(async (values) => {
+    const nextPort = Number(values.port.trim());
+    const others = (useAppConfigStore.getState().appConfig.mockServices || []).filter(
+      (s) => s.id !== service.id,
+    );
+    const conflict = others.find((s) => Number(s.port) === nextPort);
+    if (conflict) {
+      showToast(
+        `端口 ${nextPort} 已被服务「${conflict.name}」使用，请换一个端口`,
+        "error",
+      );
+      return;
+    }
+
     try {
-      await updateAppConfig({
-        mockSpecPath: values.mockSpecPath.trim(),
-        mockSwaggerServer: values.mockSwaggerServer.trim(),
-        mockHost: normalizeMockHost(values.mockHost) || "0.0.0.0",
-        mockPort: Number(values.mockPort.trim()),
-        mockServiceAddress: values.mockServiceAddress.trim(),
-        mockBackendBaseUrl: values.mockBackendBaseUrl.trim(),
+      const nextCfg = await updateMockServiceConfig(service.id, {
+        name: values.name.trim(),
+        specPath: values.specPath.trim(),
+        swaggerServer: values.swaggerServer.trim(),
+        host: normalizeMockHost(values.host) || "0.0.0.0",
+        port: nextPort,
+        serviceAddress: values.serviceAddress.trim(),
+        backendBaseUrl: values.backendBaseUrl.trim(),
         mockAll: values.mockAll,
       });
-      // 用刚提交的值当新基线，isDirty 归零（否则保存后按钮还停在「未保存」态）
-      reset(values);
-      showToast("配置已保存，下次启动项目时生效", "success");
+      const saved = (nextCfg?.mockServices || []).find((s) => s.id === service.id);
+      reset(
+        saved
+          ? {
+              name: saved.name || "",
+              specPath: saved.specPath || "",
+              swaggerServer: saved.swaggerServer || "",
+              host: saved.host || "0.0.0.0",
+              port: String(saved.port || 3002),
+              serviceAddress: saved.serviceAddress || "",
+              backendBaseUrl: saved.backendBaseUrl || "",
+              mockAll: Boolean(saved.mockAll),
+            }
+          : values,
+      );
+      showToast("配置已保存，运行中的服务将自动重启生效", "success");
     } catch (error) {
       showToast(`保存失败: ${error?.message || String(error)}`, "error");
     }
   });
 
-  // HashRouter 下没有 useBlocker，拦不住路由跳转；退而求其次——离开时若还有未保存
-  // 的改动，明确告诉用户「丢了」，而不是静默消失。
   const dirtyRef = useRef(false);
   useEffect(() => {
     dirtyRef.current = isDirty;
@@ -234,12 +262,15 @@ export default function SettingsPage() {
     };
   }, []);
 
+  const isDefault = appConfig.defaultMockServiceId === service.id;
+
   return (
     <PageShell
-      title="服务配置"
-      subtitle="配置 Swagger Mock 服务的主机、端口及后端代理地址"
+      title="服务设置"
+      subtitle={`配置「${service.name}」(${service.id}${isDefault ? " · 默认" : ""}) 的数据源、监听地址与后端代理`}
       actions={
         <div className="flex items-center gap-2">
+          <MockServiceSwitcher />
           {isDirty && (
             <span className="text-[11px] text-amber-600">● 有未保存的修改</span>
           )}
@@ -265,13 +296,26 @@ export default function SettingsPage() {
           </h3>
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-medium text-slate-600">
+              服务名称
+            </label>
+            <input
+              type="text"
+              {...register("name")}
+              placeholder="例如：项目A - t2 环境"
+              className={INPUT_CLS}
+            />
+            <FieldError message={errors.name?.message} />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-medium text-slate-600">
               Swagger Mock OpenAPI JSON 目录
               <span className="ml-1 text-slate-400 font-normal">(绝对路径)</span>
             </label>
             <div className="flex gap-2">
               <input
                 type="text"
-                {...register("mockSpecPath")}
+                {...register("specPath")}
                 placeholder="/Users/yourname/tool/swagger-mock/json.output"
                 className={`flex-1 ${INPUT_CLS}`}
               />
@@ -297,7 +341,7 @@ export default function SettingsPage() {
                 <span>打开目录</span>
               </button>
             </div>
-            <FieldError message={errors.mockSpecPath?.message} />
+            <FieldError message={errors.specPath?.message} />
             <p className="text-[11px] text-slate-400">
               必须填写包含 OpenAPI JSON/YAML 文件的绝对路径目录
             </p>
@@ -311,7 +355,7 @@ export default function SettingsPage() {
             <div className="flex gap-2">
               <input
                 type="text"
-                {...register("mockSwaggerServer")}
+                {...register("swaggerServer")}
                 placeholder="http://your-swagger-server/t2"
                 className={`flex-1 ${INPUT_CLS}`}
               />
@@ -320,7 +364,7 @@ export default function SettingsPage() {
                 onClick={handleGenerate}
                 disabled={generating}
                 className="px-3.5 py-2 rounded-md border text-xs font-semibold bg-violet-50 text-violet-700 border-violet-200 hover:bg-violet-100 transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-default flex items-center gap-1.5 shadow-2xs"
-                title="从该服务器拉取各服务 swagger 文档，生成 OpenAPI JSON 写入上面的目录（进度见 Mock 运行日志）"
+                title="从该服务器拉取各服务 swagger 文档，生成 OpenAPI JSON 写入上面的目录（进度见该服务运行日志）"
               >
                 <svg className={clsx("w-3.5 h-3.5 text-violet-600", generating && "animate-spin")} fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z" />
@@ -329,9 +373,9 @@ export default function SettingsPage() {
               </button>
               <button
                 type="button"
-                onClick={() => openModal("/mock-service")}
+                onClick={() => openModal(`/mock-service/${service.id}`)}
                 className="px-3 py-2 rounded-md border text-xs font-medium bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:text-slate-900 transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 shadow-2xs"
-                title="打开 Mock 服务运行日志控制台"
+                title="打开该 Mock 服务的运行日志控制台"
               >
                 <svg className="w-3.5 h-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
@@ -341,7 +385,7 @@ export default function SettingsPage() {
             </div>
             <p className="text-[11px] text-slate-400">
               点击「生成」会先保存目录与该地址，再从服务器拉取各服务 swagger
-              文档写入上面的目录；生成进度见 Mock 运行日志
+              文档写入上面的目录；生成进度见该服务运行日志
             </p>
           </div>
         </div>
@@ -359,21 +403,21 @@ export default function SettingsPage() {
               <label className="text-xs font-medium text-slate-600">Mock Host</label>
               <input
                 type="text"
-                {...register("mockHost")}
+                {...register("host")}
                 placeholder="0.0.0.0"
                 className={INPUT_CLS}
               />
-              <FieldError message={errors.mockHost?.message} />
+              <FieldError message={errors.host?.message} />
             </div>
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-medium text-slate-600">Mock Port</label>
               <input
                 type="number"
-                {...register("mockPort")}
+                {...register("port")}
                 placeholder="3002"
                 className={INPUT_CLS}
               />
-              <FieldError message={errors.mockPort?.message} />
+              <FieldError message={errors.port?.message} />
             </div>
           </div>
 
@@ -384,7 +428,7 @@ export default function SettingsPage() {
             </label>
             <input
               type="text"
-              {...register("mockServiceAddress")}
+              {...register("serviceAddress")}
               placeholder="/vjk 或 http://127.0.0.1:3002/vjk"
               className={INPUT_CLS}
             />
@@ -402,7 +446,7 @@ export default function SettingsPage() {
             </label>
             <input
               type="text"
-              {...register("mockBackendBaseUrl")}
+              {...register("backendBaseUrl")}
               placeholder="https://your-backend-host/t2"
               className={INPUT_CLS}
             />
@@ -420,4 +464,11 @@ export default function SettingsPage() {
       {confirmDialog}
     </PageShell>
   );
+}
+
+export default function SettingsPage() {
+  const activeService = useActiveMockService();
+  if (!activeService) return null;
+  // key={activeService.id}：切换服务时表单自然重建，不需要手动 reset
+  return <SettingsServiceForm key={activeService.id} service={activeService} />;
 }

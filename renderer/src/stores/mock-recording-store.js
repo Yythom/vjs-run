@@ -1,41 +1,63 @@
 import { create } from "zustand";
+import { DEFAULT_MOCK_SERVICE_ID } from "../../../src/mock/service-id.js";
 
 /**
- * Mock 录制状态 store。主进程在开始/停止/新录到一条时推送 mock-recording 事件；
- * 面板打开时通过 loadMockRecording 拉一次兜底（覆盖窗口刷新的场景）。
+ * Mock 录制状态 store（按 serviceId 分桶隔离）。
+ * 主进程在开始/停止/新录到一条时推送 mock-recording 事件（携带 serviceId）。
  */
 
+const IDLE_RECORDING = { enabled: false };
+
 const useMockRecordingStore = create(() => ({
-  recording: { enabled: false },
+  recordingsByService: {},
 }));
 
-export const useMockRecording = () =>
-  useMockRecordingStore((s) => s.recording);
+export const useMockRecording = (serviceId = DEFAULT_MOCK_SERVICE_ID) =>
+  useMockRecordingStore((s) => s.recordingsByService[serviceId] || IDLE_RECORDING);
 
-export async function loadMockRecording() {
-  const result = await window.electronAPI.getMockRecording();
+export async function loadMockRecording(serviceId = DEFAULT_MOCK_SERVICE_ID) {
+  const result = await window.electronAPI.getMockRecording(serviceId);
   if (result?.success) {
-    useMockRecordingStore.setState({
-      recording: result.recording || { enabled: false },
-    });
+    useMockRecordingStore.setState((s) => ({
+      recordingsByService: {
+        ...s.recordingsByService,
+        [serviceId]: result.recording || IDLE_RECORDING,
+      },
+    }));
   }
   return result;
 }
 
-export async function startMockRecording(name, excludeMock = false) {
-  const result = await window.electronAPI.startMockRecording(name, excludeMock);
+export async function startMockRecording(
+  name,
+  excludeMock = false,
+  serviceId = DEFAULT_MOCK_SERVICE_ID,
+) {
+  const result = await window.electronAPI.startMockRecording(
+    name,
+    excludeMock,
+    serviceId,
+  );
   if (result?.success) {
-    useMockRecordingStore.setState({
-      recording: result.recording || { enabled: false },
-    });
+    useMockRecordingStore.setState((s) => ({
+      recordingsByService: {
+        ...s.recordingsByService,
+        [serviceId]: result.recording || IDLE_RECORDING,
+      },
+    }));
   }
   return result;
 }
 
-export async function stopMockRecording() {
-  const result = await window.electronAPI.stopMockRecording();
+export async function stopMockRecording(serviceId = DEFAULT_MOCK_SERVICE_ID) {
+  const result = await window.electronAPI.stopMockRecording(serviceId);
   if (result?.success) {
-    useMockRecordingStore.setState({ recording: { enabled: false } });
+    useMockRecordingStore.setState((s) => ({
+      recordingsByService: {
+        ...s.recordingsByService,
+        [serviceId]: IDLE_RECORDING,
+      },
+    }));
   }
   return result;
 }
@@ -47,9 +69,13 @@ if (
   !window.__MOCK_RECORDING_WIRED__
 ) {
   window.electronAPI.onMockRecording((status) => {
-    useMockRecordingStore.setState({
-      recording: status || { enabled: false },
-    });
+    const sid = status?.serviceId || DEFAULT_MOCK_SERVICE_ID;
+    useMockRecordingStore.setState((s) => ({
+      recordingsByService: {
+        ...s.recordingsByService,
+        [sid]: status || IDLE_RECORDING,
+      },
+    }));
   });
   window.__MOCK_RECORDING_WIRED__ = true;
 }

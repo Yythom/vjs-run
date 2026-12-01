@@ -20,6 +20,7 @@ import { sendMockRecording } from "../ui-channel.js";
 import { ruleKey, writeRulesFile } from "./rules.js";
 import * as scenes from "./scenes.js";
 import { readSceneRules, sanitizeSceneName, sceneFilePath } from "./scenes.js";
+import { DEFAULT_MOCK_SERVICE_ID, normalizeMockServiceId } from "./service-id.js";
 
 export {
   listScenes,
@@ -29,13 +30,17 @@ export {
   sceneFilePath,
 } from "./scenes.js";
 
-let session = null; // { sceneName, file, rules: Map<key, rule>, startedAt }
+// 每个 mock 服务各自独立的录制会话：serviceId -> { serviceId, sceneName, file, rules, startedAt, excludeMock }
+const sessions = new Map();
 
 // ─── 录制 ─────────────────────────────────────────────────────────────────────
 
-export function getRecordingStatus() {
-  if (!session) return { enabled: false };
+export function getRecordingStatus(serviceId = DEFAULT_MOCK_SERVICE_ID) {
+  const sid = normalizeMockServiceId(serviceId);
+  const session = sessions.get(sid);
+  if (!session) return { serviceId: sid, enabled: false };
   return {
+    serviceId: sid,
     enabled: true,
     sceneName: session.sceneName,
     count: session.rules.size,
@@ -44,11 +49,17 @@ export function getRecordingStatus() {
   };
 }
 
-function pushStatus() {
-  sendMockRecording(getRecordingStatus());
+function pushStatus(serviceId) {
+  sendMockRecording(getRecordingStatus(serviceId));
 }
 
-export function startRecording({ sceneName: rawName, scenesDir, excludeMock = false }) {
+export function startRecording({
+  serviceId = DEFAULT_MOCK_SERVICE_ID,
+  sceneName: rawName,
+  scenesDir,
+  excludeMock = false,
+}) {
+  const sid = normalizeMockServiceId(serviceId);
   const sceneName = sanitizeSceneName(rawName);
   fs.mkdirSync(scenesDir, { recursive: true });
   const file = sceneFilePath(scenesDir, sceneName);
@@ -59,22 +70,24 @@ export function startRecording({ sceneName: rawName, scenesDir, excludeMock = fa
     rules.set(ruleKey(rule), rule);
   }
 
-  session = {
+  sessions.set(sid, {
+    serviceId: sid,
     sceneName,
     file,
     rules,
     startedAt: Date.now(),
     excludeMock: !!excludeMock,
-  };
-  pushStatus();
-  return getRecordingStatus();
+  });
+  pushStatus(sid);
+  return getRecordingStatus(sid);
 }
 
-export function stopRecording() {
-  const { sceneName = "", count = 0 } = getRecordingStatus();
-  session = null;
-  pushStatus();
-  return { sceneName, count };
+export function stopRecording(serviceId = DEFAULT_MOCK_SERVICE_ID) {
+  const sid = normalizeMockServiceId(serviceId);
+  const { sceneName = "", count = 0 } = getRecordingStatus(sid);
+  sessions.delete(sid);
+  pushStatus(sid);
+  return { serviceId: sid, sceneName, count };
 }
 
 /**
@@ -83,7 +96,9 @@ export function stopRecording() {
  * 后只收 proxy。mock 的响应本身就是规则里的 JSON，天然满足 JSON 条件、无回环
  * （单次请求触发一次，录制不会反向触发新请求）。
  */
-export function handleRecordedEntry(entry) {
+export function handleRecordedEntry(entry, serviceId = DEFAULT_MOCK_SERVICE_ID) {
+  const sid = normalizeMockServiceId(serviceId);
+  const session = sessions.get(sid);
   if (!session) return;
   const isMock = entry.kind === "mock";
   const isProxy = entry.kind === "proxy";
@@ -112,7 +127,7 @@ export function handleRecordedEntry(entry) {
   } catch (err) {
     console.error("[mock-recorder]", err);
   }
-  pushStatus();
+  pushStatus(sid);
 }
 
 // ─── 场景（录制守卫）─────────────────────────────────────────────────────────────
@@ -120,13 +135,17 @@ export function handleRecordedEntry(entry) {
 // 录制中的场景一律拒写：录制把规则攥在内存里，下一条请求到来就整份重写文件，
 // 外部写进去的内容会被悄悄冲掉。录制自身写盘直接走 writeRulesFile，不受影响。
 
-function isRecording(sceneName) {
-  return Boolean(session && session.sceneName === sceneName);
+function isRecordingFile(scenesDir, sceneName) {
+  const target = sceneFilePath(scenesDir, sceneName);
+  for (const session of sessions.values()) {
+    if (session.file === target) return true;
+  }
+  return false;
 }
 
 export function writeSceneRules(scenesDir, name, rules) {
   const sceneName = sanitizeSceneName(name);
-  if (isRecording(sceneName)) {
+  if (isRecordingFile(scenesDir, sceneName)) {
     throw new Error(`场景「${sceneName}」正在录制中，请先停止录制再写入`);
   }
   return scenes.writeSceneRules(scenesDir, sceneName, rules);
@@ -134,7 +153,7 @@ export function writeSceneRules(scenesDir, name, rules) {
 
 export function deleteScene(scenesDir, name) {
   const sceneName = sanitizeSceneName(name);
-  if (isRecording(sceneName)) {
+  if (isRecordingFile(scenesDir, sceneName)) {
     throw new Error(`场景「${sceneName}」正在录制中，请先停止录制`);
   }
   scenes.deleteScene(scenesDir, sceneName);
@@ -142,7 +161,7 @@ export function deleteScene(scenesDir, name) {
 
 export function renameScene(scenesDir, oldName, newName) {
   const from = sanitizeSceneName(oldName);
-  if (isRecording(from)) {
+  if (isRecordingFile(scenesDir, from)) {
     throw new Error(`场景「${from}」正在录制中，请先停止录制`);
   }
   return scenes.renameScene(scenesDir, from, newName);

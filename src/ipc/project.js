@@ -13,7 +13,7 @@ import {
   startProject,
   stopProcess,
 } from "../process-manager.js";
-import { MOCK_ID, isMockRunning } from "../mock/service.js";
+import { getRunningMockPaneIds } from "../mock/service.js";
 import { getLog } from "../log-buffer.js";
 import { flushLogs } from "../ui-channel.js";
 import { createSecondaryWindow } from "../services/window.js";
@@ -59,9 +59,7 @@ export function registerProjectIpc() {
 
   // 返回当前正在运行的项目 / 服务 id 列表，供窗口刷新时同步状态
   ipcMain.handle("get-running", () => {
-    const ids = getRunningIds();
-    if (isMockRunning()) ids.push(MOCK_ID);
-    return ids;
+    return [...getRunningIds(), ...getRunningMockPaneIds()];
   });
 
   // 启动前端项目：spawn pnpm dev（detached，子进程树整组可被 stopProcess 回收）

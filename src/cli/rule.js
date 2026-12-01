@@ -49,7 +49,12 @@ import { parseJsonLossless } from "../mock/json-lossless.js";
 import { mockBaseUrl } from "../mock/runtime.js";
 import { resolveRoute } from "../mock/route-info.js";
 import { readMockConfig, readRawConfig, toMockConfig } from "./config.js";
-import { NOT_RUNNING_EXIT_CODE, detectRunningMockLenient } from "./mock-daemon.js";
+import {
+  NOT_RUNNING_EXIT_CODE,
+  detectRunningMockLenient,
+  resolveCliServiceContext,
+  resolveCliServiceContextLenient,
+} from "./mock-daemon.js";
 import { config as configCommand } from "./mock-tools.js";
 import { cliPaths } from "./user-data.js";
 import { CliError } from "./util.js";
@@ -58,11 +63,7 @@ const VARIANT_NAME_MAX = 60;
 
 // ─── 参数规整 ────────────────────────────────────────────────────────────────
 
-const collectRepeatable = (val, prev) => {
-  if (Array.isArray(prev)) return [...prev, val];
-  if (prev !== undefined) return [prev, val];
-  return [val];
-};
+const collectRepeatable = (val, prev = []) => [...prev, val];
 
 function normalizeFlags(raw = {}) {
   const flags = { ...raw };
@@ -191,10 +192,10 @@ async function readJsonStdin() {
 // 转换规则与 app 的「存入场景」共用 history-rule.js
 async function ruleFromHistory(flags) {
   const id = valueFlag(flags, "fromHistory", "--from-history 需要一个请求编号（vjtools mock history 里 # 后面的数字）");
-  const paths = cliPaths();
-  const running = await detectRunningMockLenient(paths);
-  if (!running || running.owner === "other") {
-    throw new CliError("mock 未在运行，读不到请求历史（--from-history 需要这个数据目录的 mock 在跑）", NOT_RUNNING_EXIT_CODE);
+  const { paths } = resolveCliServiceContextLenient(flags.service);
+  const running = await detectRunningMockLenient(paths, paths.serviceId);
+  if (!running || running.owner === "other" || running.owner === "other-service") {
+    throw new CliError("mock 未在运行，读不到请求历史（--from-history 需要对应服务的 mock 在跑）", NOT_RUNNING_EXIT_CODE);
   }
   const res = await fetch(`${running.url}/__mock/history`).catch(() => null);
   if (!res?.ok) throw new CliError(`读取请求历史失败：${res ? `HTTP ${res.status}` : "连接失败"}`);
@@ -208,11 +209,11 @@ async function ruleFromHistory(flags) {
 
 // 没有 response（也没有变体）的规则效果取决于接口在不在 swagger 里：在的话命中时按 swagger 生成示例数据
 // （带上规则的状态码 / 延迟）；不在的话 server 根本不认这条规则，请求照样走代理或 404
-async function noResponseHint(method, rulePath) {
+async function noResponseHint(method, rulePath, serviceSelector) {
   const fix = "要自定义返回就把 JSON 从 stdin 传入";
   let inSpec = null;
   try {
-    const config = readMockConfig(cliPaths().configFile);
+    const config = readMockConfig(cliPaths().configFile, serviceSelector);
     if (config.specPath) {
       await resolveRoute({ specPath: config.specPath, serviceAddress: config.serviceAddress, method, path: rulePath });
       inSpec = true;
@@ -237,7 +238,10 @@ function resolveRulesFile(flags) {
     return path.resolve(file);
   }
   if (process.env.MOCK_RULES_FILE) return path.resolve(process.env.MOCK_RULES_FILE);
-  return cliPaths().rulesFile;
+  if (flags.service !== undefined || process.env.VJTOOLS_MOCK_SERVICE) {
+    return resolveCliServiceContext(flags.service).paths.rulesFile;
+  }
+  return resolveCliServiceContextLenient(undefined).paths.rulesFile;
 }
 
 function resolveContext(flags) {
@@ -354,7 +358,9 @@ const COMMANDS = {
     // 没收到 stdin 也照常保存（只改状态码 / 延迟是正常用法），但要说清楚，免得以为数据传进去了
     if (response === undefined) {
       if (next.response !== undefined) console.log("  stdin 没有输入：response 沿用原值");
-      else if (!next.variants?.length && !next.sequence?.length) console.log(await noResponseHint(method, rulePath));
+      else if (!next.variants?.length && !next.sequence?.length) {
+        console.log(await noResponseHint(method, rulePath, flags.service));
+      }
     }
     console.log(`  → ${ctx.target}${ctx.applyHint}`);
   },
@@ -563,7 +569,7 @@ const COMMANDS = {
 
   // 兼容旧用法：等同 vjtools mock config，只接这两个地址参数
   config(flags) {
-    const values = {};
+    const values = { service: flags.service };
     for (const flag of ["swagger-server", "backend"]) {
       if (flags[flag] === undefined) continue;
       values[flag] = String(valueFlag(flags, flag, `--${flag} 需要一个地址（传 "" 表示清空）`));
@@ -583,7 +589,7 @@ const COMMANDS = {
     } catch {
       note = "（读取失败，用默认值）";
     }
-    const { host, port } = toMockConfig(raw);
+    const { host, port } = toMockConfig(raw, flags.service);
     const url = mockBaseUrl(host, port);
     console.log(url);
     if (flags.quiet) return;

@@ -411,6 +411,7 @@ function PathActions({ control, onRecommend, onCurl }) {
  * 打开入口通过 openersRef 暴露给外层的按钮（事件调用，不参与渲染数据流）。
  */
 function EditorModals({
+  serviceId,
   route,
   getValues,
   setValue,
@@ -457,6 +458,7 @@ function EditorModals({
     <>
       <RecommendMockModal
         open={recommendTarget !== null}
+        serviceId={serviceId}
         method={recommendTarget?.method || "GET"}
         path={recommendTarget?.path || ""}
         onClose={() => setRecommendTarget(null)}
@@ -465,6 +467,7 @@ function EditorModals({
       {curlTarget && (
         <BackendCurlModal
           open
+          serviceId={serviceId}
           mode={curlTarget.mode}
           method={curlTarget.method}
           path={curlTarget.path}
@@ -476,6 +479,7 @@ function EditorModals({
       {variantCurl && (
         <BackendCurlModal
           open
+          serviceId={serviceId}
           mode={variantCurl.mode}
           method={variantCurl.method}
           path={variantCurl.path}
@@ -895,7 +899,7 @@ function SequenceItemCard({ control, register, errors, index, count, onMove, onR
  * 按次返回：没命中变体的第 n 次请求返回第 n 项，用完回到下方 Response。
  * 计数在 mock 后台进程里：保存规则会自动从头数，不改规则想重测时点「重新计数」。
  */
-function SequenceSection({ control, register, errors, getValues }) {
+function SequenceSection({ serviceId, control, register, errors, getValues }) {
   const { fields, append, remove, move } = useFieldArray({ control, name: "sequence" });
   const [open, setOpen] = useState(fields.length > 0);
 
@@ -918,7 +922,7 @@ function SequenceSection({ control, register, errors, getValues }) {
   };
 
   const resetCount = async () => {
-    const result = await window.electronAPI.resetMockSequence();
+    const result = await window.electronAPI.resetMockSequence(serviceId);
     if (result?.success) toast.success("已重新计数，下一次请求从第 1 项开始");
     else toast.error(result?.error || "重新计数失败");
   };
@@ -987,6 +991,7 @@ function SequenceSection({ control, register, errors, getValues }) {
  * 同一选中项的 rule 引用变化（保存后 reload）时，用 in-render reset() 同步外部数据。
  */
 export default function MockRuleEditor({
+  serviceId,
   rule,
   route,
   hasSavedRule,
@@ -1045,10 +1050,11 @@ export default function MockRuleEditor({
     const result = await window.electronAPI.getMockRequestSchema({
       method: schemaMethod,
       path: schemaPath,
+      serviceId,
     });
     if (!result?.success) throw new Error(result?.error || "读取请求参数失败");
     return result;
-  }, [schemaMethod, schemaPath, Boolean(route)]);
+  }, [schemaMethod, schemaPath, serviceId, Boolean(route)]);
 
   // 弹窗 state 全部下沉到 EditorModals，顶层只留一个 opener ref：
   // 开/关弹窗不再触发整个编辑器重渲染。
@@ -1085,10 +1091,11 @@ export default function MockRuleEditor({
   };
   const openModal = useModalNav();
   const handleViewLogs = () => {
+    const logRoute = serviceId ? `/mock-service/${serviceId}` : "/mock-service";
     if (window.electronAPI?.openWindow) {
-      window.electronAPI.openWindow("/mock-service");
+      window.electronAPI.openWindow(logRoute);
     } else {
-      openModal("/mock-service");
+      openModal(logRoute);
     }
   };
   const submit = handleSubmit(async (values) => {
@@ -1220,6 +1227,7 @@ export default function MockRuleEditor({
             requestSchema={requestSchema}
           />
           <SequenceSection
+            serviceId={serviceId}
             control={control}
             register={register}
             errors={errors}
@@ -1266,6 +1274,7 @@ export default function MockRuleEditor({
       </form>
 
       <EditorModals
+        serviceId={serviceId}
         route={route}
         getValues={getValues}
         setValue={setValue}

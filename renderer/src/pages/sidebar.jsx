@@ -2,12 +2,8 @@ import { useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import clsx from "../utils/clsx";
 import { useAppConfig, updateAppConfig } from "../stores/app-config-store";
-import {
-  startMock,
-  stopMock,
-} from "../stores/runner-store";
-import { useStatus } from "../stores/status-store";
-import { MOCK_ID } from "../constants";
+import { useRunningCount } from "../stores/status-store";
+import { mockPaneId } from "../../../src/mock/service-id.js";
 import { showToast } from "../utils/toast";
 import UpdateChecker from "../components/update-checker";
 
@@ -63,20 +59,9 @@ function NavigationMenuItem({ icon, label, path, activePath }) {
 }
 
 function MockMenuHeader() {
-  const status = useStatus(MOCK_ID);
-  const openModal = useModalNav();
-  const isActive = status === "running" || status === "starting";
-
-  const handleToggle = (e) => {
-    e.stopPropagation();
-    if (isActive) stopMock();
-    else startMock();
-  };
-
-  const handleOpenLog = (e) => {
-    e.stopPropagation();
-    openModal("/mock-service");
-  };
+  const appConfig = useAppConfig();
+  const services = appConfig.mockServices || [];
+  const runningCount = useRunningCount(services.map((s) => mockPaneId(s.id)));
 
   return (
     <div className="flex items-center gap-1.5 px-3.5 py-1.5 text-[10px] font-bold tracking-wider uppercase text-slate-400 shrink-0 select-none mt-3">
@@ -86,38 +71,23 @@ function MockMenuHeader() {
         </svg>
         Mock 模拟服务
       </span>
-      <div className={`status-dot ${status || "stopped"}`} />
-      <button
-        type="button"
-        onClick={handleToggle}
+      <span
         className={clsx(
-          "ml-1 w-5 h-5 rounded flex items-center justify-center text-[10px] cursor-pointer border transition-all shadow-xs shrink-0",
-          isActive
-            ? "bg-red-500/10 border-red-500/30 text-red-600 hover:bg-red-500/20"
-            : "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/20"
+          "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold normal-case tracking-normal",
+          runningCount > 0
+            ? "bg-emerald-50 text-emerald-700"
+            : "bg-slate-200/70 text-slate-500",
         )}
-        title={isActive ? "停止 Mock 服务" : "启动 Mock 服务"}
+        title={`${runningCount} / ${services.length} 个 Mock 服务运行中`}
       >
-        {isActive ? (
-          <svg className="w-2.5 h-2.5" fill="currentColor" viewBox="0 0 24 24">
-            <rect x="5" y="5" width="14" height="14" rx="2" />
-          </svg>
-        ) : (
-          <svg className="w-2.5 h-2.5" fill="currentColor" viewBox="0 0 24 24">
-            <path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z" />
-          </svg>
-        )}
-      </button>
-      <button
-        type="button"
-        onClick={handleOpenLog}
-        className="w-5 h-5 rounded flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-all border border-slate-200/70 bg-white shadow-xs shrink-0 cursor-pointer"
-        title="查看运行日志"
-      >
-        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
-        </svg>
-      </button>
+        <span
+          className={clsx(
+            "w-1.5 h-1.5 rounded-full",
+            runningCount > 0 ? "bg-emerald-500" : "bg-slate-400",
+          )}
+        />
+        {runningCount}/{services.length}
+      </span>
     </div>
   );
 }
@@ -199,9 +169,29 @@ export default function Sidebar() {
           path="/"
           activePath={activePath}
         />
+        <NavigationMenuItem
+          icon={
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 0 1-1.043 3.296 3.745 3.745 0 0 1-3.296 1.043A3.745 3.745 0 0 1 12 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 0 1-3.296-1.043 3.745 3.745 0 0 1-1.043-3.296A3.745 3.745 0 0 1 3 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 0 1 1.043-3.296 3.746 3.746 0 0 1 3.296-1.043A3.746 3.746 0 0 1 12 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 0 1 3.296 1.043 3.746 3.746 0 0 1 1.043 3.296A3.745 3.745 0 0 1 21 12Z" />
+            </svg>
+          }
+          label="改动测试"
+          path="/range-test"
+          activePath={activePath}
+        />
 
         {/* Mock 服务区 */}
         <MockMenuHeader />
+        <NavigationMenuItem
+          icon={
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M5.25 14.25h13.5m-13.5 0a3 3 0 0 1-3-3m3 3a3 3 0 1 0 0 6h13.5a3 3 0 1 0 0-6m-16.5-3a3 3 0 0 1 3-3h13.5a3 3 0 0 1 3 3m-19.5 0a4.5 4.5 0 0 1 .9-2.7L5.737 5.1a3.375 3.375 0 0 1 2.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 0 1 .9 2.7m0 0a3 3 0 0 1-3 3m0 3h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Zm-3 6h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Z" />
+            </svg>
+          }
+          label="服务列表"
+          path="/mock-services"
+          activePath={activePath}
+        />
         <NavigationMenuItem
           icon={
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">

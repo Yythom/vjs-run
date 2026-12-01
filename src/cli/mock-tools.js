@@ -8,21 +8,22 @@ import { recommendResponse, resolveRoute } from "../mock/route-info.js";
 import { getRequestSchema, getResponseSchema } from "../mock/request-schema.js";
 import { seedMockAssets } from "../mock/seed-assets.js";
 import { parseJsonLossless } from "../mock/json-lossless.js";
-import { cliPaths } from "./user-data.js";
+import { DEFAULT_MOCK_SERVICE_ID } from "../mock/service-id.js";
 import {
   MOCK_RESTART_FIELDS,
   assertSpecReady,
   configUpdatesFromFlags,
   hasSpecFiles,
-  patchRawConfig,
+  patchServiceConfig,
   readMockConfig,
-  toMockConfig,
 } from "./config.js";
 import {
   NOT_RUNNING_EXIT_CODE,
   detectRunningMock,
   detectRunningMockLenient,
   ownerLabel,
+  resolveCliServiceContext,
+  resolveCliServiceContextLenient,
   waitForDaemonRestart,
 } from "./mock-daemon.js";
 import { CliError, clockTime, printJson } from "./util.js";
@@ -30,7 +31,7 @@ import { CliError, clockTime, printJson } from "./util.js";
 // ─── config ──────────────────────────────────────────────────────────────────
 
 function printConfig(paths, config) {
-  console.log(`# ${paths.configFile}`);
+  console.log(`# ${paths.configFile}  [${config.name} (${config.id})]`);
   console.log(`  spec 目录         --spec-dir         ${config.specPath || "(未设置)"}`);
   console.log(`  Swagger 源服务器  --swagger-server   ${config.swaggerServer || "(未设置)"}`);
   console.log(`  后端代理地址      --backend          ${config.backendBaseUrl || "(未设置)"}`);
@@ -48,18 +49,19 @@ function configJson(paths, config) {
  * 应用 flags，返回改前 / 改后的 mock 配置；没有任何 flag 时不写盘。
  * 写盘前先记下在跑的 mock（running）：reportRestart 靠运行记录的 startedAt 变化判断它按新配置重启完没有
  */
-async function applyConfigFlags(paths, values) {
+async function applyConfigFlags(paths, serviceId, values) {
   const updates = configUpdatesFromFlags(values);
-  const before = readMockConfig(paths.configFile);
+  const before = readMockConfig(paths.configFile, serviceId);
   if (!Object.keys(updates).length) return { before, config: before, running: null, changed: false };
   const running = await detectRunningMock(paths, before);
-  return { before, config: toMockConfig(patchRawConfig(paths.configFile, updates)), running, changed: true };
+  const next = patchServiceConfig(paths.configFile, serviceId, updates);
+  return { before, config: next, running, changed: true };
 }
 
 /** 守护进程监听 config.json 自动重启：改了影响 server 的字段就等它重启完，失败如实报错 */
 async function reportRestart(paths, running, before, after, quiet) {
   if (!running || !MOCK_RESTART_FIELDS.some((key) => before[key] !== after[key])) return;
-  if (running.owner === "other") {
+  if (running.owner === "other" || running.owner === "other-service") {
     if (!quiet) console.log(`  端口上的 mock 属于${ownerLabel(running)}，这里的配置改动对它不生效。`);
     return;
   }
@@ -71,37 +73,43 @@ async function reportRestart(paths, running, before, after, quiet) {
   if (!quiet) console.log(`  mock 已按新配置重启：${next.url}`);
 }
 
-export async function config(values) {
-  const paths = cliPaths();
-  const { before, config, running, changed } = await applyConfigFlags(paths, values);
+export async function config(values = {}) {
+  const { service, paths } = resolveCliServiceContext(values.service);
+  const { before, config: nextConfig, running, changed } = await applyConfigFlags(
+    paths,
+    service.id,
+    values,
+  );
   if (values.json) {
-    printJson(configJson(paths, config));
+    printJson(configJson(paths, nextConfig));
   } else {
     if (changed) console.log("✔ 配置已更新");
-    printConfig(paths, config);
+    printConfig(paths, nextConfig);
   }
-  if (changed) await reportRestart(paths, running, before, config, values.json);
+  if (changed) await reportRestart(paths, running, before, nextConfig, values.json);
   return 0;
 }
 
 // ─── gen ─────────────────────────────────────────────────────────────────────
 
-/** spec 目录没配时落到 <userData>/mock-specs（顺手建好，免得紧接着 routes / start 报「目录不存在」），并写回 config.json */
-function ensureSpecDir(paths, config) {
+/** spec 目录没配时落到默认目录（顺手建好，免得紧接着 routes / start 报「目录不存在」），并写回 config.json */
+function ensureSpecDir(paths, serviceId, config) {
   if (config.specPath) return config;
   fs.mkdirSync(paths.defaultSpecDir, { recursive: true });
-  patchRawConfig(paths.configFile, { mockSpecPath: paths.defaultSpecDir });
+  patchServiceConfig(paths.configFile, serviceId, { mockSpecPath: paths.defaultSpecDir });
   console.log(`  spec 目录未设置，使用默认目录：${paths.defaultSpecDir}`);
   return { ...config, specPath: paths.defaultSpecDir };
 }
 
-export async function gen() {
-  const paths = cliPaths();
-  let config = readMockConfig(paths.configFile);
+export async function gen(values = {}) {
+  const { service, paths } = resolveCliServiceContext(values.service);
+  let config = service;
+  const svcFlag =
+    service.id && service.id !== DEFAULT_MOCK_SERVICE_ID ? ` --service ${service.id}` : "";
   if (!config.swaggerServer) {
-    throw new CliError("未配置 Swagger 源服务器：vjtools mock config --swagger-server <url>");
+    throw new CliError(`未配置 Swagger 源服务器：vjtools mock config${svcFlag} --swagger-server <url>`);
   }
-  config = ensureSpecDir(paths, config);
+  config = ensureSpecDir(paths, service.id, config);
   if (/\.(json|ya?ml)$/i.test(config.specPath)) {
     throw new CliError(`spec 路径必须是目录，当前指向单个文件：${config.specPath}`);
   }
@@ -110,17 +118,18 @@ export async function gen() {
   // jieba-wasm 体积大，只有 gen 用得到，按需加载
   const { generateSwaggerSpecs } = await import("../mock/generate-spec.js");
   try {
-    const { generated, failed } = await generateSwaggerSpecs({
+    const { generated } = await generateSwaggerSpecs({
       serverUrl: config.swaggerServer,
       outputDir: config.specPath,
       onLog: (message) => console.log(`  ${message}`),
     });
 
-    if (generated.length) console.log(`✔ 已生成：${generated.join(", ")}`);
-    if (failed.length) console.log(`✗ 失败：${failed.map((item) => item.type).join(", ")}`);
+    console.log(`✔ 已生成：${generated.join(", ")}`);
     const running = await detectRunningMock(paths, config);
-    if (running) console.log("  mock 运行中，路由会自动热更新。");
-    return generated.length ? 0 : 1;
+    if (running && running.owner !== "other" && running.owner !== "other-service") {
+      console.log("  mock 运行中，路由会自动热更新。");
+    }
+    return 0;
   } catch (err) {
     throw new CliError(err.message);
   }
@@ -128,11 +137,13 @@ export async function gen() {
 
 // ─── init ────────────────────────────────────────────────────────────────────
 
-export async function init(values) {
-  const paths = cliPaths();
-  seedMockAssets(paths.userDataDir);
-  const applied = await applyConfigFlags(paths, values);
-  const config = ensureSpecDir(paths, applied.config);
+export async function init(values = {}) {
+  const { service, paths } = resolveCliServiceContext(values.service);
+  const svcFlag =
+    service.id && service.id !== DEFAULT_MOCK_SERVICE_ID ? ` --service ${service.id}` : "";
+  seedMockAssets(paths.userDataDir, service.id);
+  const applied = await applyConfigFlags(paths, service.id, values);
+  const config = ensureSpecDir(paths, service.id, applied.config);
   console.log(`✔ 数据目录：${paths.userDataDir}`);
   printConfig(paths, config);
   // 和 config 一样：mock 在跑、改了端口等字段时等它按新配置重启完，失败如实报错
@@ -140,25 +151,23 @@ export async function init(values) {
 
   if (config.swaggerServer && !hasSpecFiles(config.specPath)) {
     console.log("");
-    const code = await gen();
-    if (code !== 0) return code;
+    await gen({ service: service.id });
   }
 
   console.log("");
   if (!hasSpecFiles(config.specPath)) {
-    console.log("下一步：vjtools mock config --swagger-server <url> && vjtools mock gen");
-    console.log("    或：vjtools mock config --spec-dir <已有 OpenAPI JSON 目录>");
+    console.log(`下一步：vjtools mock config${svcFlag} --swagger-server <url> && vjtools mock gen${svcFlag}`);
+    console.log(`    或：vjtools mock config${svcFlag} --spec-dir <已有 OpenAPI JSON 目录>`);
   } else {
-    console.log("下一步：vjtools mock start");
+    console.log(`下一步：vjtools mock start${svcFlag}`);
   }
   return 0;
 }
 
 // ─── routes ──────────────────────────────────────────────────────────────────
 
-export async function routes(keyword, values) {
-  const paths = cliPaths();
-  const config = readMockConfig(paths.configFile);
+export async function routes(keyword, values = {}) {
+  const { service: config } = resolveCliServiceContext(values.service);
   assertSpecReady(config);
 
   const sources = await loadOpenApiSources(config.specPath);
@@ -203,7 +212,7 @@ export async function routes(keyword, values) {
 // 与 app 规则编辑器里的「参数表」「推荐数据」是同一份实现（route-info.js / request-schema.js）
 
 async function resolveCliRoute(values) {
-  const config = readMockConfig(cliPaths().configFile);
+  const { service: config } = resolveCliServiceContext(values.service);
   assertSpecReady(config);
   if (typeof values.method !== "string" || !values.method.trim()) {
     throw new CliError("缺少 --method（如 --method GET）");
@@ -236,7 +245,7 @@ function printFields(fields, descriptions = {}) {
     const desc = field.description || descriptions[field.path] || "";
     const example = formatExample(field.example);
     console.log(
-      `  ${field.path.padEnd(width)}  ${String(field.type || "").padEnd(8)}${desc ? ` ${desc}` : ""}${example ? `  例: ${example}` : ""}`,
+      `  ${field.path.padEnd(width)}  ${String(field.type).padEnd(8)}${desc ? ` ${desc}` : ""}  例: ${example}`,
     );
   }
 }
@@ -332,15 +341,15 @@ function queryString(query) {
 
 const HISTORY_KINDS = ["mock", "proxy", "proxy-error", "miss"];
 
-export async function history(values) {
+export async function history(values = {}) {
   if (values.kind !== undefined && !HISTORY_KINDS.includes(values.kind)) {
     throw new CliError(`--kind 只能是 ${HISTORY_KINDS.join(" / ")}：${values.kind}`);
   }
-  const paths = cliPaths();
-  const running = await detectRunningMockLenient(paths);
+  const { paths } = resolveCliServiceContextLenient(values.service);
+  const running = await detectRunningMockLenient(paths, paths.serviceId);
   if (!running) throw new CliError("mock 未在运行，没有请求历史。", NOT_RUNNING_EXIT_CODE);
-  if (running.owner === "other") {
-    throw new CliError(`这个数据目录的 mock 没在运行，端口上的是${ownerLabel(running)}。`, NOT_RUNNING_EXIT_CODE);
+  if (running.owner === "other" || running.owner === "other-service") {
+    throw new CliError(`这个服务的 mock 没在运行，端口上的是${ownerLabel(running)}。`, NOT_RUNNING_EXIT_CODE);
   }
 
   const res = await fetch(`${running.url}/__mock/history`).catch(() => null);
@@ -389,16 +398,16 @@ export async function history(values) {
 // ─── reset-sequence ──────────────────────────────────────────────────────────
 
 /** 按次返回的计数清零：所有规则的 sequence 下一次请求都从第 1 项开始 */
-export async function resetSequence() {
-  const paths = cliPaths();
-  const running = await detectRunningMockLenient(paths);
+export async function resetSequence(values = {}) {
+  const { paths } = resolveCliServiceContextLenient(values.service);
+  const running = await detectRunningMockLenient(paths, paths.serviceId);
   // 计数只在运行中的 mock 内存里，没在跑就谈不上清零：下次启动本来就从头开始
   if (!running) {
     console.log("mock 未在运行，不用清零：下次启动后按次返回从第 1 项开始。");
     return 0;
   }
-  if (running.owner === "other") {
-    throw new CliError(`这个数据目录的 mock 没在运行，端口上的是${ownerLabel(running)}。`, NOT_RUNNING_EXIT_CODE);
+  if (running.owner === "other" || running.owner === "other-service") {
+    throw new CliError(`这个服务的 mock 没在运行，端口上的是${ownerLabel(running)}。`, NOT_RUNNING_EXIT_CODE);
   }
 
   const res = await fetch(`${running.url}/__mock/sequence/reset`, { method: "POST" }).catch(() => null);
