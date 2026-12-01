@@ -4,23 +4,24 @@
 import fs from "node:fs";
 import path from "node:path";
 import { BUILTIN_MOCK_ASSETS_DIR } from "../paths.js";
+import { cliPaths } from "../cli/user-data.js";
+import { DEFAULT_MOCK_SERVICE_ID } from "./service-id.js";
 
-export function seedMockAssets(userDataDir) {
-  const userDir = path.join(userDataDir, "mock-assets");
+export function seedMockAssets(userDataDir, serviceId = DEFAULT_MOCK_SERVICE_ID) {
+  const { mockAssetsDir: userDir, rulesFile, dataDir, serviceId: sid } = cliPaths(userDataDir, serviceId);
   if (!fs.existsSync(userDir)) fs.mkdirSync(userDir, { recursive: true });
 
-  const rulesFile = path.join(userDir, "mock-rules.json");
   if (!fs.existsSync(rulesFile)) {
     const seed = path.join(BUILTIN_MOCK_ASSETS_DIR, "mock-rules.json");
     try {
-      if (fs.existsSync(seed)) fs.copyFileSync(seed, rulesFile);
+      // 只有默认服务带内置示例规则；新增的独立服务从空规则集开始
+      if (sid === DEFAULT_MOCK_SERVICE_ID && fs.existsSync(seed)) fs.copyFileSync(seed, rulesFile);
       else fs.writeFileSync(rulesFile, "[]\n");
     } catch (_) {
       fs.writeFileSync(rulesFile, "[]\n");
     }
   }
 
-  const dataDir = path.join(userDir, "mock-data");
   if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 
   return { userDir, rulesFile, dataDir };

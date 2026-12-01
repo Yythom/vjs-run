@@ -258,3 +258,18 @@ test("uninstallCliLink：目录不可写时走管理员授权；用户取消返�
     fs.chmodSync(bin, 0o755);
   }
 });
+
+test("PATH 里混入普通文件（如 /usr/local/bin/python3）时不抛 ENOTDIR", () => {
+  const { shimPath, root } = setup();
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin);
+  const notADir = path.join(root, "python3");
+  fs.writeFileSync(notADir, "#!/bin/sh\n", { mode: 0o755 });
+  const link = path.join(bin, "vjtools");
+  fs.symlinkSync(shimPath, link);
+
+  const pathEnv = `${notADir}:${bin}`;
+  assert.deepEqual(findCliLinks({ shimPath, pathEnv, candidates: [] }), [link]);
+  assert.equal(getCliStatus({ shimPath, pathEnv }).source, "app");
+  assert.equal(pickLinkDir(pathEnv, { candidates: [notADir, bin] }), bin);
+});

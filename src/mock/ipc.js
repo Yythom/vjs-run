@@ -1,26 +1,33 @@
-// Mock 服务相关 IPC：start/stop service、查询 routes/rules、保存 rules、
-// 请求历史、录制、场景管理、用系统应用打开 rules JSON。
+// Mock 服务相关 IPC：按 serviceId 隔离 start/stop、查询 routes/rules、保存 rules、
+// 请求历史、录制、场景管理、删除服务、用系统应用打开 rules JSON。
 
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { BrowserWindow, dialog, shell } from "electron";
+import { app, BrowserWindow, dialog, shell } from "electron";
 import { ipcSafe } from "../ipc/safe.js";
-import { getConfig } from "../config/store.js";
-import { sendLog } from "../ui-channel.js";
+import { getConfig, reloadConfig } from "../config/store.js";
+import { sendLog, sendStatus, sendToAllWindows } from "../ui-channel.js";
+import { configUpdatesFromFlags, patchServiceConfig } from "../cli/config.js";
+import { addMockService, removeMockService, useMockService } from "../cli/mock-daemon.js";
 import { loadMockRules, normalizeMockRule, wrapSampleInEnvelope } from "./server.js";
 import { convertSwaggerDoc, isGeneratedSpecFile } from "./generate-spec.js";
 import { getRequestSchema, getResponseSchema } from "./request-schema.js";
 import {
-  MOCK_ID,
+  DEFAULT_MOCK_SERVICE_ID,
   clearMockHistory,
   ensureMockRulesDir,
   fetchMockHistory,
+  forgetMockClient,
   generateMockSpecs,
   getMockRouteMetas,
+  getMockServicePaths,
+  mockPaneId,
   normalizeRulesForSave,
+  refreshAllMockStatuses,
   refreshMockStatus,
   resetMockSequence,
+  resolveConfiguredMockService,
   startSwaggerMock,
   stopMockService,
 } from "./service.js";
@@ -49,13 +56,34 @@ import { isRuleEntry, readRulesFile, writeRulesFile } from "./rules.js";
 import { recommendResponse, resolveRoute } from "./route-info.js";
 import { mockBaseUrl } from "./runtime.js";
 
-// 场景文件与 mock-rules.json 同目录，放 scenes/ 子目录下
-function getScenesDir() {
-  return path.join(path.dirname(getConfig().mockRulesFile), "scenes");
+function extractServiceId(payload) {
+  if (typeof payload === "string") return payload;
+  return payload?.serviceId;
+}
+
+function getServiceCtx(payload) {
+  const sid = extractServiceId(payload);
+  const config = getConfig();
+  if (sid) {
+    const exists = (config.mockServices || []).some((s) => s.id === sid);
+    if (!exists) {
+      throw new Error(`Mock 服务不存在或已被删除: ${sid}`);
+    }
+  }
+  const service = resolveConfiguredMockService(sid);
+  const serviceId = service?.id || DEFAULT_MOCK_SERVICE_ID;
+  const paths = getMockServicePaths(serviceId);
+  return {
+    service,
+    serviceId,
+    paneId: mockPaneId(serviceId),
+    paths,
+    rulesFile: paths.rulesFile,
+    scenesDir: path.join(path.dirname(paths.rulesFile), "scenes"),
+  };
 }
 
 // 导入时避免覆盖已有场景：同名则追加 (2)(3)… 直到不冲突。
-// rawBase 先按场景名规则清洗；清洗后为空（文件名全是非法字符）时回退到「导入场景」。
 function uniqueSceneName(scenesDir, rawBase) {
   let base;
   try {
@@ -71,17 +99,16 @@ function uniqueSceneName(scenesDir, rawBase) {
   }
 }
 
-// 覆盖写活动规则文件；loadMockRules 的 mtime 缓存会自动感知，运行中的 mock 无需重启
-function writeActiveRules(rules) {
-  writeRulesFile(getConfig().mockRulesFile, rules);
-}
-
 function runCurl(args) {
   return new Promise((resolve, reject) => {
     const child = spawn("curl", args, { stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
-    child.stdout.on("data", (chunk) => { output += chunk; });
-    child.stderr.on("data", (chunk) => { output += chunk; });
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      output += chunk;
+    });
     child.on("error", reject);
     child.on("close", (code) => {
       if (code === 0) resolve(output);
@@ -92,14 +119,14 @@ function runCurl(args) {
 
 function getBackendUrl(baseUrl, requestPath, params = {}) {
   const base = String(baseUrl || "").trim().replace(/\/+$/, "");
-  const path = String(requestPath || "").trim();
+  const reqPath = String(requestPath || "").trim();
   if (!base) throw new Error("未配置后端代理地址，请先在服务配置中填写");
   if (!/^https?:\/\//i.test(base)) throw new Error("后端代理地址必须以 http:// 或 https:// 开头");
-  if (!path.startsWith("/")) throw new Error("path 必须以 / 开头");
+  if (!reqPath.startsWith("/")) throw new Error("path 必须以 / 开头");
   if (!params || Array.isArray(params) || typeof params !== "object") {
     throw new Error("Query Params 必须是对象");
   }
-  const url = new URL(`${base}${path}`);
+  const url = new URL(`${base}${reqPath}`);
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue;
     const values = Array.isArray(value) ? value : [value];
@@ -110,36 +137,92 @@ function getBackendUrl(baseUrl, requestPath, params = {}) {
   return url.toString();
 }
 
-// { method, path } → swagger route。path 必须是接入了 service prefix 的完整 path
-// （和列表里展示的一致，例如 /vjg/ads/actions/click）。
-// 按 { method, path } 在当前配置的 swagger 里找接口（实现见 route-info.js，与 vjtools CLI 共用）
 function resolveRouteFromPayload(payload = {}) {
-  const config = getConfig();
+  const { service } = getServiceCtx(payload);
   return resolveRoute({
-    specPath: config.mockSpecPath,
-    serviceAddress: config.mockServiceAddress || "",
+    specPath: service?.specPath || "",
+    serviceAddress: service?.serviceAddress || "",
     method: payload.method,
     path: payload.path,
   });
 }
 
 export function registerMockIpc() {
-  ipcSafe("start-mock", async () => {
-    const config = getConfig();
-    await startSwaggerMock(MOCK_ID);
-    return { url: mockBaseUrl(config.mockHost, Number(config.mockPort || 3002)) };
+  ipcSafe("start-mock", async (_, payload = {}) => {
+    const { service, serviceId } = getServiceCtx(payload);
+    await startSwaggerMock(serviceId);
+    return { url: mockBaseUrl(service.host, Number(service.port || 3002)) };
   });
 
-  ipcSafe("stop-mock", () => stopMockService(MOCK_ID));
+  ipcSafe("stop-mock", (_, payload = {}) => {
+    const { serviceId } = getServiceCtx(payload);
+    return stopMockService(serviceId);
+  });
 
-  // 重新检查 mock 后台进程：app 开着时用命令行启动的，在这里接上
-  ipcSafe("refresh-mock-status", () => refreshMockStatus());
+  // 重新检查指定服务的 mock 后台进程
+  ipcSafe("refresh-mock-status", (_, payload = {}) => {
+    const { serviceId } = getServiceCtx(payload);
+    return refreshMockStatus(serviceId);
+  });
 
-  // 独立的「生成 OpenAPI JSON」操作：从 swagger 源服务器拉文档写入 mockSpecPath
-  ipcSafe("generate-mock-spec", () => generateMockSpecs(MOCK_ID));
+  // 批量刷新所有已配置 Mock 服务的运行状态
+  ipcSafe("refresh-all-mock-statuses", () => refreshAllMockStatuses());
 
-  // 生成前给 UI 探查输出目录：是否存在、有多少旧产物、有多少与本工具无关的文件。
-  // UI 据此决定要不要提示「这个目录看起来不是专用输出目录」。
+  // ── 多服务管理（直接复用 CLI 基层，保证 app 与 CLI 行为完全一致）───────────
+
+  const syncAndBroadcastConfig = () => {
+    const nextConfig = reloadConfig();
+    const configPayload = { ...nextConfig, _appVersion: app.getVersion() };
+    sendToAllWindows("config-changed", configPayload);
+    return configPayload;
+  };
+
+  ipcSafe("add-mock-service", (_, payload = {}) => {
+    const { service } = addMockService({
+      userDataDir: app.getPath("userData"),
+      ...payload,
+    });
+    return { service, config: syncAndBroadcastConfig() };
+  });
+
+  ipcSafe("update-mock-service", (_, payload = {}) => {
+    const { serviceId, patch = {} } = payload;
+    const configFile = path.join(app.getPath("userData"), "config.json");
+    const updates = configUpdatesFromFlags(patch);
+    const service = patchServiceConfig(configFile, serviceId, updates);
+    return { service, config: syncAndBroadcastConfig() };
+  });
+
+  ipcSafe("set-default-mock-service", (_, payload = {}) => {
+    const targetId = extractServiceId(payload);
+    const { service } = useMockService({
+      userDataDir: app.getPath("userData"),
+      service: targetId,
+    });
+    return { service, config: syncAndBroadcastConfig() };
+  });
+
+  // 删除一个 Mock 服务：直接调用 CLI 基层停进程、删隔离目录并更新 config.json，随后清 UI 态
+  ipcSafe("delete-mock-service", async (_, payload = {}) => {
+    const targetId = extractServiceId(payload);
+    const { removed } = await removeMockService({
+      userDataDir: app.getPath("userData"),
+      service: targetId,
+    });
+    stopRecording(removed.id);
+    forgetMockClient(removed.id);
+    sendStatus(mockPaneId(removed.id), "stopped");
+    sendLog(mockPaneId(removed.id), null);
+    return { config: syncAndBroadcastConfig() };
+  });
+
+  // 独立的「生成 OpenAPI JSON」操作：从 swagger 源服务器拉文档写入该服务的 specPath
+  ipcSafe("generate-mock-spec", (_, payload = {}) => {
+    const { serviceId } = getServiceCtx(payload);
+    return generateMockSpecs(serviceId);
+  });
+
+  // 生成前给 UI 探查输出目录
   ipcSafe("inspect-spec-dir", async (_, dirPath) => {
     const target = String(dirPath || "").trim();
     if (!target) throw new Error("目录路径为空");
@@ -158,7 +241,7 @@ export function registerMockIpc() {
     };
   });
 
-  // 独立工具：转换单份 swagger 文档（URL 或粘贴/选中的文件内容），只返回结果不落盘
+  // 独立工具：转换单份 swagger 文档
   ipcSafe("convert-swagger-spec", async (_, { sourceType, value }) => {
     const raw = String(value || "").trim();
     if (!raw) throw new Error("请先填写地址或选择文件");
@@ -189,7 +272,6 @@ export function registerMockIpc() {
     return convertSwaggerDoc({ doc });
   });
 
-  // 把转换结果另存为本地 JSON 文件
   ipcSafe("save-swagger-spec", async (_, { content, defaultFilename }) => {
     const { canceled, filePath } = await dialog.showSaveDialog({
       title: "保存 OpenAPI JSON",
@@ -201,12 +283,10 @@ export function registerMockIpc() {
     return { filePath };
   });
 
-  // 通用 curl 执行：backend 打后端代理地址，local 打本机已启动的 mock 服务。
-  async function executeCurl(baseUrl, payload) {
+  async function executeCurl(baseUrl, payload, { service, paneId }) {
     const method = String(payload.method || "GET").toUpperCase();
     const requestPath = String(payload.path || "").trim();
     const body = String(payload.body || "");
-    const config = getConfig();
     const url = getBackendUrl(baseUrl, requestPath, payload.params);
     const args = [
       "--silent",
@@ -224,13 +304,13 @@ export function registerMockIpc() {
       args.push("-H", "Content-Type: application/json", "--data-binary", body);
     }
 
-    const vjToken = String(config.mockVjToken || "").trim();
+    const vjToken = String(service?.vjToken || "").trim();
     if (vjToken) {
       args.push("-H", `Authorization: ${vjToken}`);
       args.push("-H", `Cookie: VJTOKEN=${vjToken}`);
     }
 
-    sendLog(MOCK_ID, `\x1b[35m▶ curl ${method} ${url}\x1b[0m\n`);
+    sendLog(paneId, `\x1b[35m▶ curl ${method} ${url}\x1b[0m\n`);
     try {
       const { output, meta } = parseCurlMeta(await runCurl(args));
       const summary = meta
@@ -239,101 +319,113 @@ export function registerMockIpc() {
           } · ${meta.timeMs}ms`
         : "";
       sendLog(
-        MOCK_ID,
+        paneId,
         `\x1b[32m✔ curl 完成${summary ? ` ${summary}` : ""}\x1b[0m\n${output}\n`,
       );
       return { output, meta };
     } catch (err) {
-      sendLog(MOCK_ID, `\x1b[31m✗ curl 失败: ${err.message}\x1b[0m\n`);
+      sendLog(paneId, `\x1b[31m✗ curl 失败: ${err.message}\x1b[0m\n`);
       throw err;
     }
   }
 
-  ipcSafe("execute-mock-backend-curl", (_, payload = {}) =>
-    executeCurl(getConfig().mockBackendBaseUrl, payload),
-  );
+  ipcSafe("execute-mock-backend-curl", (_, payload = {}) => {
+    const ctx = getServiceCtx(payload);
+    return executeCurl(ctx.service?.backendBaseUrl, payload, ctx);
+  });
 
-  // 请求本机已启动的 mock 服务（会走 mock 规则命中 / 未命中回源），
-  // 用于验证「当前接口在本地服务下的实际返回」。
   ipcSafe("execute-mock-local-curl", (_, payload = {}) => {
-    const config = getConfig();
-    return executeCurl(mockBaseUrl(config.mockHost, Number(config.mockPort || 3002)), payload);
+    const ctx = getServiceCtx(payload);
+    return executeCurl(
+      mockBaseUrl(ctx.service?.host, Number(ctx.service?.port || 3002)),
+      payload,
+      ctx,
+    );
   });
 
   ipcSafe(
     "get-mock-routes",
-    async () => ({ routes: await getMockRouteMetas() }),
+    async (_, payload = {}) => {
+      const { serviceId } = getServiceCtx(payload);
+      return { routes: await getMockRouteMetas(serviceId) };
+    },
     { routes: [] },
   );
 
-  // 规则编辑器的读 / 写都传 JSON 文本（rulesJson）而不是对象：rawJSON 过不了 IPC，
-  // 改传对象的话大整数（雪花 ID）在主进程就被舍入，编辑器整份写回时把所有规则里的 ID 都改掉。
-  // 渲染层用 parseJsonLossless 解析、JSON.stringify 回传（见 use-mock-data.js）
   ipcSafe(
     "get-mock-rules",
-    () => {
-      const config = getConfig();
+    (_, payload = {}) => {
+      const { rulesFile } = getServiceCtx(payload);
       return {
-        rulesJson: JSON.stringify(loadMockRules(config.mockRulesFile, { lossless: true })),
-        file: config.mockRulesFile,
+        rulesJson: JSON.stringify(loadMockRules(rulesFile, { lossless: true })),
+        file: rulesFile,
       };
     },
     { rulesJson: "[]" },
   );
 
   ipcSafe("save-mock-rules", (_, payload = {}) => {
+    const { rulesFile } = getServiceCtx(payload);
     const rules = normalizeRulesForSave(parseJsonLossless(payload.rulesJson || "[]"));
-    writeActiveRules(rules);
-    return { file: getConfig().mockRulesFile };
+    writeRulesFile(rulesFile, rules);
+    return { file: rulesFile };
   });
 
   // ── 录制 ────────────────────────────────────────────────────────────────────
 
-  ipcSafe("get-mock-recording", () => ({ recording: getRecordingStatus() }));
+  ipcSafe("get-mock-recording", (_, payload = {}) => {
+    const { serviceId } = getServiceCtx(payload);
+    return { recording: getRecordingStatus(serviceId) };
+  });
 
-  ipcSafe("start-mock-recording", (_, payload = {}) => ({
-    recording: startRecording({
-      sceneName: payload.name,
-      scenesDir: getScenesDir(),
-      excludeMock: !!payload.excludeMock,
-    }),
-  }));
+  ipcSafe("start-mock-recording", (_, payload = {}) => {
+    const { serviceId, scenesDir } = getServiceCtx(payload);
+    return {
+      recording: startRecording({
+        serviceId,
+        sceneName: payload.name,
+        scenesDir,
+        excludeMock: !!payload.excludeMock,
+      }),
+    };
+  });
 
-  ipcSafe("stop-mock-recording", () => stopRecording());
+  ipcSafe("stop-mock-recording", (_, payload = {}) => {
+    const { serviceId } = getServiceCtx(payload);
+    return stopRecording(serviceId);
+  });
 
   // ── 场景 ────────────────────────────────────────────────────────────────────
 
-  // appliedScene：当前应用的场景名（applied-scene.json 标记），弹框里标「使用中」
   ipcSafe(
     "list-mock-scenes",
-    () => ({
-      scenes: listScenes(getScenesDir()),
-      appliedScene: readAppliedScene(getConfig().mockRulesFile),
-    }),
+    (_, payload = {}) => {
+      const { rulesFile, scenesDir } = getServiceCtx(payload);
+      return {
+        scenes: listScenes(scenesDir),
+        appliedScene: readAppliedScene(rulesFile),
+      };
+    },
     { scenes: [], appliedScene: "" },
   );
 
-  // 把当前活动规则存为命名场景（快照）
   ipcSafe("save-mock-scene", (_, payload = {}) => {
-    const rules = loadMockRules(getConfig().mockRulesFile, { lossless: true });
-    const name = writeSceneRules(getScenesDir(), payload.name, rules);
+    const { rulesFile, scenesDir } = getServiceCtx(payload);
+    const rules = loadMockRules(rulesFile, { lossless: true });
+    const name = writeSceneRules(scenesDir, payload.name, rules);
     return { name, count: rules.length };
   });
 
-  // 把外部传入的规则写进场景（请求历史批量「存入场景」用）。
-  // mode=create：场景必须不存在，直接写；mode=merge：只动 method + path 命中的
-  // 那几条规则，场景里其余规则原样保留（见 mergeSceneRules）。
   ipcSafe("add-rules-to-mock-scene", (_, payload = {}) => {
+    const { serviceId, scenesDir } = getServiceCtx(payload);
     const name = sanitizeSceneName(payload.name);
-    const scenesDir = getScenesDir();
     const mode = payload.mode === "merge" ? "merge" : "create";
 
-    const recording = getRecordingStatus();
+    const recording = getRecordingStatus(serviceId);
     if (recording.enabled && recording.sceneName === name) {
       throw new Error(`场景「${name}」正在录制中，请先停止录制再写入`);
     }
 
-    // 规则来自请求历史，传 JSON 文本，响应里的雪花 ID 原样写进场景
     const incoming = normalizeRulesForSave(parseJsonLossless(payload.rulesJson || "[]"));
     if (!incoming.length) throw new Error("没有可写入的规则");
 
@@ -345,7 +437,6 @@ export function registerMockIpc() {
       return { name, added: incoming.length, overwritten: 0, total: incoming.length };
     }
 
-    // 严格读：场景文件损坏时报错，不能当成空场景合并后把它覆盖掉
     const { rules, added, overwritten } = mergeSceneRules(
       readRulesFile(sceneFilePath(scenesDir, name)),
       incoming,
@@ -354,38 +445,33 @@ export function registerMockIpc() {
     return { name, added, overwritten, total: rules.length };
   });
 
-  // 应用场景：用场景内容覆盖活动规则文件，并记下「当前应用的场景」（见 applied-scene.js）
-  // 严格读（与 vjtools mock rule apply-scene 一致）：场景不存在或文件损坏时报错，
-  // 而不是当成空场景把活动规则清空
   ipcSafe("apply-mock-scene", (_, payload = {}) => {
+    const { rulesFile, scenesDir } = getServiceCtx(payload);
     const name = sanitizeSceneName(payload.name);
-    const sceneFile = sceneFilePath(getScenesDir(), name);
+    const sceneFile = sceneFilePath(scenesDir, name);
     if (!fs.existsSync(sceneFile)) throw new Error(`场景不存在：${name}`);
     const rules = normalizeRulesForSave(readRulesFile(sceneFile));
-    writeActiveRules(rules);
-    recordAppliedScene(getConfig().mockRulesFile, name);
+    writeRulesFile(rulesFile, rules);
+    recordAppliedScene(rulesFile, name);
     return { count: rules.length };
   });
 
   ipcSafe("delete-mock-scene", (_, payload = {}) => {
-    deleteScene(getScenesDir(), payload.name);
-    clearAppliedScene(getConfig().mockRulesFile, sanitizeSceneName(payload.name));
+    const { rulesFile, scenesDir } = getServiceCtx(payload);
+    deleteScene(scenesDir, payload.name);
+    clearAppliedScene(rulesFile, sanitizeSceneName(payload.name));
   });
 
-  // 重命名场景（改文件名）；同名冲突 / 录制中会抛错
   ipcSafe("rename-mock-scene", (_, payload = {}) => {
-    const name = renameScene(getScenesDir(), payload.oldName, payload.newName);
-    renameAppliedScene(
-      getConfig().mockRulesFile,
-      sanitizeSceneName(payload.oldName),
-      name,
-    );
+    const { rulesFile, scenesDir } = getServiceCtx(payload);
+    const name = renameScene(scenesDir, payload.oldName, payload.newName);
+    renameAppliedScene(rulesFile, sanitizeSceneName(payload.oldName), name);
     return { name };
   });
 
-  // 导出场景：弹系统保存对话框，把 scenes/<名>.json 写到用户选择的位置
   ipcSafe("export-mock-scene", async (_, payload = {}) => {
-    const src = sceneFilePath(getScenesDir(), payload.name);
+    const { scenesDir } = getServiceCtx(payload);
+    const src = sceneFilePath(scenesDir, payload.name);
     if (!fs.existsSync(src)) {
       throw new Error(`场景文件不存在: ${src}`);
     }
@@ -402,8 +488,8 @@ export function registerMockIpc() {
     return { canceled: false, file: filePath };
   });
 
-  // 导入场景：弹系统打开对话框选一个 JSON，校验为规则数组后写成新场景（同名自动去重）
-  ipcSafe("import-mock-scene", async () => {
+  ipcSafe("import-mock-scene", async (_, payload = {}) => {
+    const { scenesDir } = getServiceCtx(payload);
     const { canceled, filePaths } = await dialog.showOpenDialog(
       BrowserWindow.getFocusedWindow(),
       {
@@ -426,40 +512,36 @@ export function registerMockIpc() {
     }
     const rules = normalizeRulesForSave(parsed);
     const base = path.basename(srcFile).replace(/\.json$/i, "");
-    const name = uniqueSceneName(getScenesDir(), base);
-    writeSceneRules(getScenesDir(), name, rules);
+    const name = uniqueSceneName(scenesDir, base);
+    writeSceneRules(scenesDir, name, rules);
     return { canceled: false, name, count: rules.length };
   });
 
-  // 读场景规则：mock 配置页进入「场景编辑模式」时加载，不影响活动规则
-  // 与 get-mock-rules 一样传 JSON 文本，大整数不丢位
   ipcSafe(
     "get-mock-scene-rules",
-    (_, payload = {}) => ({
-      rulesJson: JSON.stringify(
-        readSceneRules(getScenesDir(), payload.name).filter(isRuleEntry).map(normalizeMockRule),
-      ),
-      file: sceneFilePath(getScenesDir(), payload.name),
-    }),
+    (_, payload = {}) => {
+      const { scenesDir } = getServiceCtx(payload);
+      return {
+        rulesJson: JSON.stringify(
+          readSceneRules(scenesDir, payload.name).filter(isRuleEntry).map(normalizeMockRule),
+        ),
+        file: sceneFilePath(scenesDir, payload.name),
+      };
+    },
     { rulesJson: "[]" },
   );
 
-  // 覆盖写场景规则：场景编辑模式下的保存目标是场景文件本身
   ipcSafe("save-mock-scene-rules", (_, payload = {}) => {
-    const recording = getRecordingStatus();
+    const { serviceId, scenesDir } = getServiceCtx(payload);
+    const recording = getRecordingStatus(serviceId);
     if (recording.enabled && recording.sceneName === payload.name) {
-      throw new Error(
-        `场景「${payload.name}」正在录制中，请先停止录制再编辑`,
-      );
+      throw new Error(`场景「${payload.name}」正在录制中，请先停止录制再编辑`);
     }
     const rules = normalizeRulesForSave(parseJsonLossless(payload.rulesJson || "[]"));
-    const name = writeSceneRules(getScenesDir(), payload.name, rules);
-    return { name, file: sceneFilePath(getScenesDir(), name) };
+    const name = writeSceneRules(scenesDir, payload.name, rules);
+    return { name, file: sceneFilePath(scenesDir, name) };
   });
 
-  // 接口的请求侧 schema：参数表 + requestBody 采样，供规则编辑器展示并一键
-  // 填成变体匹配条件；同时附带响应示例（response，没定义就是 null），
-  // 让编辑器在 Response 面板里展示 swagger 定义的响应结构。
   ipcSafe("get-mock-request-schema", async (_, payload = {}) => {
     const route = await resolveRouteFromPayload(payload);
     return {
@@ -468,54 +550,52 @@ export function registerMockIpc() {
     };
   });
 
-  // 根据 OpenAPI schema 推荐一份 mock JSON（不写盘，仅返回供用户复制）。
-  // 入参 { method, path }：path 必须是接入了 service prefix 的完整 path
-  // （和列表里展示的一致，例如 /vjg/ads/actions/click）。
   ipcSafe("preview-mock-response", async (_, payload = {}) =>
     recommendResponse(await resolveRouteFromPayload(payload)),
   );
 
-  // 请求历史：窗口刷新 / 面板首次打开时全量拉取；增量靠 mock-request 事件推送
-  // 请求历史存在 mock 后台进程里（app、vjtools 命令看到的是同一份）
-  // 传 JSON 文本，大整数不丢位（同 get-mock-rules）；渲染层见 mock-history-store.js
   ipcSafe(
     "get-mock-history",
-    async () => ({ entriesJson: JSON.stringify(await fetchMockHistory()) }),
+    async (_, payload = {}) => {
+      const { serviceId } = getServiceCtx(payload);
+      return { entriesJson: JSON.stringify(await fetchMockHistory(serviceId)) };
+    },
     { entriesJson: "[]" },
   );
 
-  ipcSafe("clear-mock-history", () => clearMockHistory());
+  ipcSafe("clear-mock-history", (_, payload = {}) => {
+    const { serviceId } = getServiceCtx(payload);
+    return clearMockHistory(serviceId);
+  });
 
-  // 按次返回的计数清零：所有规则的 sequence 下一次请求从第 1 项开始
-  ipcSafe("reset-mock-sequence", () => resetMockSequence());
+  ipcSafe("reset-mock-sequence", (_, payload = {}) => {
+    const { serviceId } = getServiceCtx(payload);
+    return resetMockSequence(serviceId);
+  });
 
-  // 用系统默认应用打开 mock-rules.json（方便直接用编辑器改）；
-  // 传 { scene } 时打开对应场景文件
   ipcSafe("open-mock-rules-file", async (_, payload = {}) => {
+    const { serviceId, rulesFile, scenesDir } = getServiceCtx(payload);
     let file;
     if (payload.scene) {
-      file = sceneFilePath(getScenesDir(), payload.scene);
+      file = sceneFilePath(scenesDir, payload.scene);
       if (!fs.existsSync(file)) {
         throw new Error(`场景文件不存在: ${file}`);
       }
     } else {
-      const config = getConfig();
-      ensureMockRulesDir();
-      if (!fs.existsSync(config.mockRulesFile)) {
-        fs.writeFileSync(config.mockRulesFile, "[]\n");
+      ensureMockRulesDir(serviceId);
+      if (!fs.existsSync(rulesFile)) {
+        fs.writeFileSync(rulesFile, "[]\n");
       }
-      file = config.mockRulesFile;
+      file = rulesFile;
     }
-    // shell.openPath 失败返回非空错误字符串
     const err = await shell.openPath(file);
     if (err) throw new Error(err);
     return { file };
   });
 
-  // 打开包含 mock-rules.json 或场景文件的文件夹，并选中该文件；或者直接打开场景配置的文件夹目录
   ipcSafe("open-mock-rules-folder", async (_, payload = {}) => {
+    const { serviceId, rulesFile, scenesDir } = getServiceCtx(payload);
     if (payload.openScenesDir) {
-      const scenesDir = getScenesDir();
       if (!fs.existsSync(scenesDir)) {
         fs.mkdirSync(scenesDir, { recursive: true });
       }
@@ -526,17 +606,16 @@ export function registerMockIpc() {
 
     let file;
     if (payload.scene) {
-      file = sceneFilePath(getScenesDir(), payload.scene);
+      file = sceneFilePath(scenesDir, payload.scene);
       if (!fs.existsSync(file)) {
         throw new Error(`场景文件不存在: ${file}`);
       }
     } else {
-      const config = getConfig();
-      ensureMockRulesDir();
-      if (!fs.existsSync(config.mockRulesFile)) {
-        fs.writeFileSync(config.mockRulesFile, "[]\n");
+      ensureMockRulesDir(serviceId);
+      if (!fs.existsSync(rulesFile)) {
+        fs.writeFileSync(rulesFile, "[]\n");
       }
-      file = config.mockRulesFile;
+      file = rulesFile;
     }
     shell.showItemInFolder(file);
     return { file };

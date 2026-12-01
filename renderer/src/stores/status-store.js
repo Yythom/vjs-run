@@ -47,3 +47,13 @@ export const setMany = (entries) =>
  */
 export const useStatus = (id) =>
   useStatusStore((s) => s.statuses[id] || "stopped");
+
+/** 统计给定一组 id 中处于 running 状态的数量（返回原始数字，仅在数量变化时重渲染） */
+export const useRunningCount = (ids) =>
+  useStatusStore((s) => {
+    let count = 0;
+    for (const id of ids) {
+      if (s.statuses[id] === "running") count++;
+    }
+    return count;
+  });

@@ -126,13 +126,24 @@ V1 只做**相等匹配**，一个变体的所有条件全部相等才命中（A
 
 ## 文件放在哪
 
-CLI 会自动定位这些文件，正常不用关心；排查「手改过文件」时才需要。基准目录（下称 `<mock-assets>`）：
-`~/Library/Application Support/vjtools/mock-assets/`（macOS；其他平台以 `vjtools mock config` 打印的路径为准）
+CLI 会自动定位这些文件，正常不用关心；排查「手改过文件」时才需要。基准数据目录（下称 `<userData>`）：
+`~/Library/Application Support/vjtools`（macOS；其他平台以 `vjtools mock config` 打印的路径为准）。
 
-- 活动规则（mock server 实际读取、改完自动热载）：`<mock-assets>/mock-rules.json`
+每个 Mock 服务有各自独立的资产目录（下称 `<mock-assets>`）：
+
+- **默认服务**（`id === "default"`，沿用老路径零迁移）：`<userData>/mock-assets/`，默认 spec 在 `<userData>/mock-specs`，后台日志在 `<userData>/logs/mock-cli.log`。
+- **其余服务**（`id !== "default"`，按 ID 隔离）：`<userData>/mock-assets/services/<id>/`，默认 spec 在 `<userData>/mock-specs/<id>`，后台日志在 `<userData>/logs/mock-<id>.log`。
+
+每个服务的 `<mock-assets>` 下包含：
+
+- 活动规则（该服务的 mock server 实际读取、改完自动热载）：`<mock-assets>/mock-rules.json`
 - 场景文件：`<mock-assets>/scenes/<场景名>.json`，结构与活动规则**完全一致**。
 - 当前应用的场景标记：`<mock-assets>/applied-scene.json`（由应用动作写入，别手改）。
 - override 数据文件：`<mock-assets>/mock-data/`（优先级低于规则，见 request-flow.md）。
-- 配置：`~/Library/Application Support/vjtools/config.json`，只通过 `vjtools mock config` 改。
+- 运行记录：`<mock-assets>/mock-runtime.json`（由后台进程自动维护）。
 
-隔离环境用 `VJTOOLS_USER_DATA_DIR` 覆盖整个数据目录；也可用 `--file` / `MOCK_RULES_FILE` 显式指定活动规则文件。
+所有服务的配置统一在 `<userData>/config.json`（`mockServices` 数组与 `defaultMockServiceId`），通过 `vjtools mock add / rm / use / config` 或 app 修改，不要手改。
+
+路径与服务定位优先级：
+- `VJTOOLS_USER_DATA_DIR` 覆盖整个 `<userData>` 数据目录（隔离环境）。
+- 活动规则文件：`--file` ＞ `MOCK_RULES_FILE` ＞ `-s/--service` ＞ `VJTOOLS_MOCK_SERVICE` ＞ 默认服务。

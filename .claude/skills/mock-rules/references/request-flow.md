@@ -34,8 +34,8 @@
 按次返回时还有 `x-mock-sequence`（`2/3` 表示共 3 项、这次是第 2 项）。
 透传另带 `x-mock-proxy: true`（与 `x-mock-source: proxy` 等价）。
 
-这三个头的值做过 `encodeURIComponent`：curl 里中文变体名长成 `%E6%9C%AA%E7%99%BB%E5%BD%95`、
-`file:` 前缀长成 `file%3A%2F…`——**不是头的值写错了**，`node -p 'decodeURIComponent("…")'` 解一下即可。
+`x-mock-source`、`x-mock-rule`、`x-mock-variant` 这三个头的值做过 `encodeURIComponent`：curl 里中文变体名长成 `%E6%9C%AA%E7%99%BB%E5%BD%95`、
+`file:` 前缀长成 `file%3A%2F…`——**不是头的值写错了**，`node -p 'decodeURIComponent("…")'` 解一下即可（`x-mock-sequence` 和 `x-mock-proxy` 不编码）。
 
 不想 curl 看头的话，`vjtools mock history --path <路径>` 里每条记录也写明了 `kind`（`mock` / `proxy` /
 `proxy-error` / `miss`）和来源。
@@ -73,23 +73,23 @@ mock-data/<spec 文件名去扩展名>/<openapi 路径>.<m>.json
 override 命中时会套业务信封（规则见 rule-format.md「只有 mock 自己生成的数据才套业务信封」），但**不做**分页 / 长度调整。
 日常优先用规则 / 场景；只有需要长期固化一份大数据、或规则里塞不下时才用它。
 
-## 录制（只能在 vjtools app 里开关）
+## 录制（只能在 vjtools app 里开关，按服务隔离）
 
-开着时，经过 mock server 的 2xx JSON 响应会按 `method + 路由模板` 写进 `scenes/<场景名>.json`：
+开着时，经过对应服务 mock server 的 2xx JSON 响应会按 `method + 路由模板` 写进该服务下的 `scenes/<场景名>.json`：
 
 - 默认真实后端（proxy）和已命中规则（mock）的响应都录，开了「排除 mock」只录 proxy。
-- 录制期间不碰活动规则、透传照常走后端，重复请求会持续刷新场景内容。
+- 录制期间不碰活动规则、透传照常走后端，重复请求会持续刷新场景内容；不同服务之间即使同时录同名场景也完全隔离。
 - 只写规则顶层 response，不生成也不清掉变体和 `sequence`；录完「应用」即可回放。
 
-「先录一遍真实接口、再用 `set-variant` 加分支」是很顺的组合。正在录制的场景不要用命令行写，原因见 SKILL.md「与 vjtools app 共存」。
+「先录一遍真实接口、再用 `set-variant` 加分支」是很顺的组合。正在录制的场景不要用命令行写，原因见 `operations.md`「与 vjtools app 共存」。
 
 ## 调试接口
 
-先取 `$BASE`（host/port 在 config.json 里，缺省监听 `0.0.0.0:3002`、本机用 `127.0.0.1:3002` 访问，别猜端口）：
+先取 `$BASE`（host/port 从 config.json 读，缺省监听 `0.0.0.0:3002`、本机用 `127.0.0.1:3002` 访问，别猜端口；非默认服务加 `--service <ID>`）：
 
 ```bash
-BASE=$(vjtools mock rule base --quiet)   # 不带 --quiet 还会打印配置来源，排查「是不是读错配置文件」时用
-curl -fsS "$BASE/__mock/health"          # 通 = server 在跑；还能看到实际用的 mockRulesFile / mockDataDir / backendBaseUrl / mockAll / pid
+BASE=$(vjtools mock rule base --quiet)   # 非默认服务加 --service <ID>；不带 --quiet 会打印配置来源，排查「是不是读错配置文件」时用
+curl -fsS "$BASE/__mock/health"          # 通 = server 在跑；还能看到实际用的 serviceId / userDataDir / mockRulesFile / mockDataDir / backendBaseUrl / mockAll / pid
 curl -fsS "$BASE/__mock/rules"           # server 此刻实际生效的规则数组（验证热载，最直接）
 curl -fsS "$BASE/__mock/routes"          # swagger 解析出的全部路由（确认某 path 算不算「spec 内」）
 curl -fsS "$BASE/__mock/search?q=user"   # 按关键词搜路由；命令行版是 vjtools mock routes user

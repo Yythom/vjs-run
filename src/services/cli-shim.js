@@ -123,9 +123,9 @@ export function pickLinkDir(pathEnv, { home = os.homedir(), candidates = LINK_DI
     if (!onPath.has(dir)) continue;
     try {
       fs.accessSync(dir, fs.constants.W_OK);
-      return dir;
+      if (fs.statSync(dir).isDirectory()) return dir;
     } catch {
-      // 不可写：换下一个
+      // 不可写或不是目录：换下一个
     }
   }
   return null;
@@ -193,10 +193,16 @@ export async function installCliLink({ shimPath, pathEnv, home, candidates, admi
 
 /** 是不是指向内置命令的软链：先比 readlink（脚本被删了也认得出），再比 realpath（中间隔了一层软链） */
 function linksToShim(file, shimPath) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat?.isSymbolicLink()) return false;
-  const target = path.resolve(path.dirname(file), fs.readlinkSync(file));
-  return target === path.resolve(shimPath) || isOurLink(file, shimPath);
+  try {
+    // PATH 里可能混进非目录项（如 /usr/local/bin/python3）或无权限目录：
+    // lstat 会抛 ENOTDIR / EACCES，throwIfNoEntry 只吞 ENOENT
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isSymbolicLink()) return false;
+    const target = path.resolve(path.dirname(file), fs.readlinkSync(file));
+    return target === path.resolve(shimPath) || isOurLink(file, shimPath);
+  } catch {
+    return false;
+  }
 }
 
 /**

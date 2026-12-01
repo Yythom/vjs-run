@@ -9,8 +9,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, session } from "electron";
 import { ipcSafe } from "./safe.js";
-import { resetStore } from "../config/store.js";
+import { getConfig, resetStore } from "../config/store.js";
 import { ensureUserMockAssets } from "../mock/user-assets.js";
+import { seedMockAssets } from "../mock/seed-assets.js";
+import { stopRecording } from "../mock/recorder.js";
+import { stopMockService } from "../mock/service.js";
 
 function userDataDir() {
   return app.getPath("userData");
@@ -115,12 +118,27 @@ function resetWindowState() {
   fs.rmSync(path.join(userDataDir(), "window-state.json"), { force: true });
 }
 
-function resetMockData() {
+async function resetMockData({ reseedConfigured = true } = {}) {
+  const services = getConfig().mockServices || [];
+  // 先停掉全部正在运行的 mock 后台进程与录制会话，避免删掉 mock-assets 后留下孤儿进程或残留录制态
+  for (const svc of services) {
+    stopRecording(svc.id);
+    try {
+      await stopMockService(svc.id);
+    } catch {
+      // 未运行或外部来源时忽略
+    }
+  }
   fs.rmSync(path.join(userDataDir(), "mock-assets"), {
     recursive: true,
     force: true,
   });
-  ensureUserMockAssets(); // 重新种子化为内置默认规则
+  ensureUserMockAssets(); // 重新种子化默认服务
+  if (reseedConfigured) {
+    for (const svc of services) {
+      seedMockAssets(userDataDir(), svc.id);
+    }
+  }
 }
 
 // 清空渲染层 localStorage（zustand persist 的 project-tabs-store、sidebar.repoCollapsed
@@ -302,7 +320,7 @@ export function registerCleanupIpc() {
 
     if (set.has("mockData")) {
       try {
-        resetMockData();
+        await resetMockData();
         needsRestart = true;
         results.mockData = { ok: true };
       } catch (err) {
@@ -315,8 +333,8 @@ export function registerCleanupIpc() {
     let relaunching = false;
     if (set.has("config")) {
       try {
+        await resetMockData({ reseedConfigured: false });
         resetStore();
-        resetMockData();
         resetWindowState();
         await clearRendererLocalStorage();
         needsRestart = true;

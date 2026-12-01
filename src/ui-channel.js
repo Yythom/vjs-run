@@ -28,6 +28,7 @@ export function sendToAllWindows(channel, payload) {
 }
 
 import { appendLog, clearLog } from "./log-buffer.js";
+import { DEFAULT_MOCK_SERVICE_ID, normalizeMockServiceId } from "./mock/service-id.js";
 
 // dev server 输出密集时 stdout 每秒能来上百个小 chunk，逐个 IPC 会让主进程和渲染层
 // 都忙于收发。这里按 projectId 攒一小段时间再合并成一条发出去，肉眼察觉不到延迟。
@@ -72,10 +73,13 @@ export function sendStatus(projectId, status) {
 // Mock server 每处理完一个请求推一条结构化记录（请求历史面板实时更新）。
 // 推 JSON 文本：记录里的大整数（雪花 ID）带着 rawJSON 包装，结构化克隆会直接抛 DataCloneError；
 // 渲染层用 parseJsonLossless 解析（见 mock-history-store.js）
-export function sendMockRequest(entry) {
+export function sendMockRequest(entry, serviceId = DEFAULT_MOCK_SERVICE_ID) {
   // vjtools 后台进程也会调到这里，它没有窗口，省掉序列化
   if (!windows.size) return;
-  sendToAllWindows("mock-request", JSON.stringify(entry));
+  sendToAllWindows(
+    "mock-request",
+    JSON.stringify({ ...entry, serviceId: normalizeMockServiceId(serviceId) }),
+  );
 }
 
 // 录制状态变化（开始/停止/新录到一条）推给渲染层

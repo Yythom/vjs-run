@@ -4,7 +4,7 @@
 import Store from "electron-store";
 import chokidar from "chokidar";
 import { DEFAULT_CONFIG } from "./defaults.js";
-import { normalizeConfig } from "./normalize.js";
+import { applyFlatMockPatch, normalizeConfig } from "./normalize.js";
 
 let store = null;
 let liveConfig = { ...DEFAULT_CONFIG };
@@ -64,6 +64,12 @@ export function getConfig() {
   return liveConfig;
 }
 
+/** CLI 基层改写 config.json 后立即同步刷新内存里的 live config。 */
+export function reloadConfig() {
+  liveConfig = loadFromDisk();
+  return liveConfig;
+}
+
 /**
  * 恢复出厂配置：清空 config.json（electron-store 回落到构造时的 defaults），
  * 并刷新内存里的 live config。会丢失所有项目 / 仓库 / mock 设置，调用方需二次确认。
@@ -79,10 +85,8 @@ export function resetStore() {
  * 抛错时不修改 live config，让调用方（ipcSafe）兜住。
  */
 export function saveConfig(partial) {
-  const merged = normalizeConfig({
-    ...(store ? store.store : {}),
-    ...partial,
-  });
+  const baseRaw = store ? store.store : liveConfig;
+  const merged = normalizeConfig(applyFlatMockPatch(baseRaw, partial));
   if (store) store.store = merged;
   liveConfig = merged;
   return merged;

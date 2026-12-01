@@ -14,6 +14,7 @@ export default function RecommendMockModal({
   open,
   method,
   path,
+  serviceId,
   onClose,
   onApply,
 }) {
@@ -24,7 +25,11 @@ export default function RecommendMockModal({
     reload: regenerate,
   } = useResource(async () => {
     if (!path) return { text: "", meta: null };
-    const result = await window.electronAPI.previewMockResponse({ method, path });
+    const result = await window.electronAPI.previewMockResponse({
+      method,
+      path,
+      serviceId,
+    });
     if (!result?.success) {
       throw new Error(result?.error || "生成失败");
     }
@@ -39,7 +44,7 @@ export default function RecommendMockModal({
         source: result.source,
       },
     };
-  }, [method, path]);
+  }, [method, path, serviceId]);
 
   // text 允许用户在编辑器里改 / 格式化，因此用独立 state。
   // data 变化时（reload 完成）以 fetched 值覆盖；用户改后保留。

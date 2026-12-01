@@ -7,7 +7,7 @@
 ## 功能概览
 
 - **项目控制台** —— 集中启动/停止本地项目进程,实时查看输出日志。
-- **Mock 服务** —— 内置 mock server,按「规则」拦截请求返回自定义 JSON,支持路径占位符(`/api/user/{id}`)、热载,以及请求历史回看。
+- **Mock 服务** —— 内置多实例 mock server（可同时运行多个独立 Mock 服务，各自隔离端口、spec、规则、场景、录制与历史），支持路径占位符(`/api/user/{id}`)、变体、按次返回与热载。
 - **配置管理** —— 基于 `electron-store`,配置落在 `~/Library/Application Support/vjtools/config.json`。
 - **自动更新** —— 基于 `electron-updater`,设置页可手动检查更新。
 - **monorepo 清理** —— 一键清理工作区。
@@ -82,6 +82,12 @@ npx skills add https://github.com/Yythom/vjs-run/tree/main/.claude/skills/mock-r
 不装 skill 也可以直接用 `vjtools`(启停、查请求历史等完整命令见 [packages/cli/README.md](packages/cli/README.md)):
 
 ```bash
+# 管理多个 Mock 服务(新增 / 列表 / 切换默认 / 删除；其余命令加 --service <ID或名称> 或设置 VJTOOLS_MOCK_SERVICE)
+vjtools mock ls
+vjtools mock add 运营端 --port 3003
+vjtools mock use 运营端
+vjtools mock rm 运营端
+
 # 列出现有规则
 vjtools mock rule list
 

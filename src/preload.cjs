@@ -46,16 +46,33 @@ contextBridge.exposeInMainWorld("electronAPI", {
 
   // ── Swagger Mock ────────────────────────────────────────────────────────────
 
-  // 启动/停止 Swagger Mock 服务：读取配置中的 OpenAPI JSON/YAML 文件或目录
-  startMock: () => ipcRenderer.invoke("start-mock"),
+  // 启动/停止指定 Swagger Mock 服务（serviceId 缺省为默认服务）
+  startMock: (serviceId) => ipcRenderer.invoke("start-mock", { serviceId }),
 
-  stopMock: () => ipcRenderer.invoke("stop-mock"),
+  stopMock: (serviceId) => ipcRenderer.invoke("stop-mock", { serviceId }),
 
-  // 重新检查 mock 后台进程（命令行启动的也能接上）：{ success, status, running: { url, ownerLabel, … } | null }
-  refreshMockStatus: () => ipcRenderer.invoke("refresh-mock-status"),
+  // 重新检查指定服务的 mock 后台进程（命令行启动的也能接上）
+  refreshMockStatus: (serviceId) =>
+    ipcRenderer.invoke("refresh-mock-status", { serviceId }),
 
-  // 从 swagger 源服务器生成 OpenAPI JSON 到 mockSpecPath 目录（独立操作）
-  generateMockSpec: () => ipcRenderer.invoke("generate-mock-spec"),
+  // 批量刷新全部 Mock 服务的运行状态
+  refreshAllMockStatuses: () => ipcRenderer.invoke("refresh-all-mock-statuses"),
+
+  // 新增 / 更新 / 切换默认 / 删除 Mock 服务（主进程直接调用 CLI 基层实现）
+  addMockService: (options) => ipcRenderer.invoke("add-mock-service", options),
+
+  updateMockService: (serviceId, patch) =>
+    ipcRenderer.invoke("update-mock-service", { serviceId, patch }),
+
+  setDefaultMockService: (serviceId) =>
+    ipcRenderer.invoke("set-default-mock-service", { serviceId }),
+
+  deleteMockService: (serviceId) =>
+    ipcRenderer.invoke("delete-mock-service", { serviceId }),
+
+  // 从 swagger 源服务器生成 OpenAPI JSON 到该服务的 specPath 目录（独立操作）
+  generateMockSpec: (serviceId) =>
+    ipcRenderer.invoke("generate-mock-spec", { serviceId }),
 
   // 探查输出目录：{ exists, staleCount, foreignCount }，供生成前提示用
   inspectSpecDir: (dirPath) => ipcRenderer.invoke("inspect-spec-dir", dirPath),
@@ -67,81 +84,113 @@ contextBridge.exposeInMainWorld("electronAPI", {
   saveSwaggerSpec: (content, defaultFilename) =>
     ipcRenderer.invoke("save-swagger-spec", { content, defaultFilename }),
 
-  getMockRoutes: () => ipcRenderer.invoke("get-mock-routes"),
+  getMockRoutes: (serviceId) =>
+    ipcRenderer.invoke("get-mock-routes", { serviceId }),
 
-  // 规则读写都是 JSON 文本（{ rulesJson }），大整数不丢位；必须在渲染层页面里序列化好再传：
-  // 大整数的 rawJSON 包装过不了 contextBridge / 结构化克隆，不能等到这里再 stringify
-  getMockRules: () => ipcRenderer.invoke("get-mock-rules"),
+  // 规则读写都是 JSON 文本（{ rulesJson }），大整数不丢位
+  getMockRules: (serviceId) =>
+    ipcRenderer.invoke("get-mock-rules", { serviceId }),
 
-  saveMockRules: (rulesJson) => ipcRenderer.invoke("save-mock-rules", { rulesJson }),
+  saveMockRules: (rulesJson, serviceId) =>
+    ipcRenderer.invoke("save-mock-rules", { rulesJson, serviceId }),
 
   // 根据 swagger schema 生成一份推荐 mock JSON（不写盘，仅返回供用户复制）
-  previewMockResponse: ({ method, path }) =>
-    ipcRenderer.invoke("preview-mock-response", { method, path }),
+  previewMockResponse: ({ method, path, serviceId }) =>
+    ipcRenderer.invoke("preview-mock-response", { method, path, serviceId }),
 
-  // 接口的请求侧 schema：query/path/header 参数 + requestBody 字段，
-  // 供规则编辑器展示参数表并一键填成变体匹配条件
-  getMockRequestSchema: ({ method, path }) =>
-    ipcRenderer.invoke("get-mock-request-schema", { method, path }),
+  // 接口的请求侧 schema：query/path/header 参数 + requestBody 字段
+  getMockRequestSchema: ({ method, path, serviceId }) =>
+    ipcRenderer.invoke("get-mock-request-schema", { method, path, serviceId }),
 
-  // 向设置页配置的后端地址执行当前 OpenAPI 接口的 curl 调试请求
-  executeMockBackendCurl: ({ method, path, params, body }) =>
-    ipcRenderer.invoke("execute-mock-backend-curl", { method, path, params, body }),
+  // 向对应服务配置的后端地址执行当前 OpenAPI 接口的 curl 调试请求
+  executeMockBackendCurl: ({ method, path, params, body, serviceId }) =>
+    ipcRenderer.invoke("execute-mock-backend-curl", {
+      method,
+      path,
+      params,
+      body,
+      serviceId,
+    }),
 
-  // 请求本机已启动的 mock 服务，验证接口在本地服务下的实际返回
-  executeMockLocalCurl: ({ method, path, params, body }) =>
-    ipcRenderer.invoke("execute-mock-local-curl", { method, path, params, body }),
+  // 请求对应服务本机已启动的 mock 服务
+  executeMockLocalCurl: ({ method, path, params, body, serviceId }) =>
+    ipcRenderer.invoke("execute-mock-local-curl", {
+      method,
+      path,
+      params,
+      body,
+      serviceId,
+    }),
 
-  // 请求历史：全量拉取（{ entriesJson }，JSON 文本，同规则读写）/ 清空
-  getMockHistory: () => ipcRenderer.invoke("get-mock-history"),
+  // 请求历史：全量拉取 / 清空
+  getMockHistory: (serviceId) =>
+    ipcRenderer.invoke("get-mock-history", { serviceId }),
 
-  clearMockHistory: () => ipcRenderer.invoke("clear-mock-history"),
+  clearMockHistory: (serviceId) =>
+    ipcRenderer.invoke("clear-mock-history", { serviceId }),
 
   // 按次返回（规则 sequence）的计数清零
-  resetMockSequence: () => ipcRenderer.invoke("reset-mock-sequence"),
+  resetMockSequence: (serviceId) =>
+    ipcRenderer.invoke("reset-mock-sequence", { serviceId }),
 
   // 录制：把代理到后端的真实响应固化成 mock 场景
-  getMockRecording: () => ipcRenderer.invoke("get-mock-recording"),
+  getMockRecording: (serviceId) =>
+    ipcRenderer.invoke("get-mock-recording", { serviceId }),
 
-  startMockRecording: (name, excludeMock = false) =>
-    ipcRenderer.invoke("start-mock-recording", { name, excludeMock }),
+  startMockRecording: (name, excludeMock = false, serviceId) =>
+    ipcRenderer.invoke("start-mock-recording", { name, excludeMock, serviceId }),
 
-  stopMockRecording: () => ipcRenderer.invoke("stop-mock-recording"),
+  stopMockRecording: (serviceId) =>
+    ipcRenderer.invoke("stop-mock-recording", { serviceId }),
 
   // 场景：命名的规则文件快照，可保存 / 应用 / 编辑 / 删除
-  listMockScenes: () => ipcRenderer.invoke("list-mock-scenes"),
+  listMockScenes: (serviceId) =>
+    ipcRenderer.invoke("list-mock-scenes", { serviceId }),
 
-  saveMockScene: (name) => ipcRenderer.invoke("save-mock-scene", { name }),
+  saveMockScene: (name, serviceId) =>
+    ipcRenderer.invoke("save-mock-scene", { name, serviceId }),
 
-  // 把一批规则（JSON 文本）写进场景：mode="create" 建新场景，mode="merge" 按 method+path 覆盖已有场景
-  addRulesToMockScene: (name, rulesJson, mode) =>
-    ipcRenderer.invoke("add-rules-to-mock-scene", { name, rulesJson, mode }),
+  addRulesToMockScene: (name, rulesJson, mode, serviceId) =>
+    ipcRenderer.invoke("add-rules-to-mock-scene", {
+      name,
+      rulesJson,
+      mode,
+      serviceId,
+    }),
 
-  applyMockScene: (name) => ipcRenderer.invoke("apply-mock-scene", { name }),
+  applyMockScene: (name, serviceId) =>
+    ipcRenderer.invoke("apply-mock-scene", { name, serviceId }),
 
-  deleteMockScene: (name) => ipcRenderer.invoke("delete-mock-scene", { name }),
+  deleteMockScene: (name, serviceId) =>
+    ipcRenderer.invoke("delete-mock-scene", { name, serviceId }),
 
-  renameMockScene: (oldName, newName) =>
-    ipcRenderer.invoke("rename-mock-scene", { oldName, newName }),
+  renameMockScene: (oldName, newName, serviceId) =>
+    ipcRenderer.invoke("rename-mock-scene", { oldName, newName, serviceId }),
 
-  // 导出场景到用户选择的文件 / 从文件导入为新场景（走系统文件对话框）
-  exportMockScene: (name) => ipcRenderer.invoke("export-mock-scene", { name }),
+  exportMockScene: (name, serviceId) =>
+    ipcRenderer.invoke("export-mock-scene", { name, serviceId }),
 
-  importMockScene: () => ipcRenderer.invoke("import-mock-scene"),
+  importMockScene: (serviceId) =>
+    ipcRenderer.invoke("import-mock-scene", { serviceId }),
 
-  getMockSceneRules: (name) =>
-    ipcRenderer.invoke("get-mock-scene-rules", { name }),
+  getMockSceneRules: (name, serviceId) =>
+    ipcRenderer.invoke("get-mock-scene-rules", { name, serviceId }),
 
-  saveMockSceneRules: (name, rulesJson) =>
-    ipcRenderer.invoke("save-mock-scene-rules", { name, rulesJson }),
+  saveMockSceneRules: (name, rulesJson, serviceId) =>
+    ipcRenderer.invoke("save-mock-scene-rules", { name, rulesJson, serviceId }),
 
   // 用系统默认应用打开 mock-rules.json；传场景名则打开对应场景文件
-  openMockRulesFile: (scene) =>
-    ipcRenderer.invoke("open-mock-rules-file", { scene }),
+  openMockRulesFile: (scene, serviceId) =>
+    ipcRenderer.invoke("open-mock-rules-file", { scene, serviceId }),
 
   // 打开包含 mock-rules.json 或场景文件的文件夹，并选中该文件
-  openMockRulesFolder: (opts) =>
-    ipcRenderer.invoke("open-mock-rules-folder", typeof opts === "string" ? { scene: opts } : opts),
+  openMockRulesFolder: (opts, serviceId) =>
+    ipcRenderer.invoke(
+      "open-mock-rules-folder",
+      typeof opts === "string"
+        ? { scene: opts, serviceId }
+        : { ...(opts || {}), ...(serviceId ? { serviceId } : {}) },
+    ),
 
   // 清理 monorepo：删除指定仓库下的 node_modules / dist / .turbo / build 目录
   cleanMonorepo: (repoKey) => ipcRenderer.invoke("clean-monorepo", { repoKey }),

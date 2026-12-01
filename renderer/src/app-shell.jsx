@@ -14,6 +14,7 @@ const loadProjectConsole = () => import("./pages/project-console");
 const loadRepoEditorModal = () => import("./modals/repo-editor-modal");
 const loadCleanModal = () => import("./modals/clean-modal");
 const ProjectConsole = lazy(loadProjectConsole);
+const MockServicesPage = lazy(() => import("./pages/mock-services-page"));
 const MockServiceDetail = lazy(() => import("./pages/mock-service-detail"));
 const MockConfigPage = lazy(() => import("./pages/mock-config/mock-config-page"));
 const MockHistoryPage = lazy(() => import("./pages/mock-history"));
@@ -41,6 +42,7 @@ function MainRoutes() {
   return (
     <Routes location={backgroundLocation || location}>
       <Route index element={<ProjectDashboard />} />
+      <Route path="/mock-services" element={<MockServicesPage />} />
       <Route path="/mock-config" element={<MockConfigPage />} />
       <Route path="/mock-history" element={<MockHistoryPage />} />
       <Route path="/swagger-convert" element={<SwaggerConvertPage />} />
@@ -70,6 +72,7 @@ function ModalRoutes() {
   return (
     <Routes>
       <Route path="/mock-service" element={<MockServiceDetail />} />
+      <Route path="/mock-service/:serviceId" element={<MockServiceDetail />} />
       <Route path="/projects/logs" element={<ProjectConsole />} />
       <Route path="/repos/new" element={<RepoEditorModal />} />
       <Route path="/repos/:key/edit" element={<RepoEditorModal />} />

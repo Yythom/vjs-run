@@ -1,6 +1,6 @@
 ---
 name: mock-rules
-description: 定制或排查 vjtools 的接口 mock 时使用。通过 `vjtools` 命令增删改 mock 规则和联调「场景」：让接口返回指定数据、按 query/header/body 返回不同响应（变体，如分页第 2 页）、按调用次数依次返回（轮询前几次处理中再成功、先 401 再成功）、模拟状态码与超时、把真实返回存成 mock、开关某条 mock；启停 mock、看请求历史、重新拉 swagger、改后端代理地址；排查 mock 不生效、返回不对或多了一层 rc/data、502 / 404 No mock route matched、分不清走 mock 还是真后端、手机连不上 mock、vjtools 命令找不到。用户只说「让 /api/xxx 返回 …」「造份假数据联调」「把 mock 跑起来」也用本 skill。前端单测里的 jest.mock / vi.mock、MSW handler 这类代码层 mock 不归本 skill。
+description: 定制或排查 vjtools 的接口 mock 时使用。通过 `vjtools` 命令管理多个独立 mock 服务（列出、新建、删除、切换默认、重命名及按 `--service` 隔离启停）并增删改 mock 规则和联调「场景」：让接口返回指定数据、按 query/header/body 返回不同响应（变体，如分页第 2 页）、按调用次数依次返回（轮询前几次处理中再成功、先 401 再成功）、模拟状态码与超时、把真实返回存成 mock、开关某条 mock；启停 mock、看请求历史、重新拉 swagger、改后端代理地址与端口；排查 mock 不生效、改错服务、端口被另一个 mock 服务占用、返回不对或多了一层 rc/data、502 / 404 No mock route matched、分不清走 mock 还是真后端、手机连不上 mock、vjtools 命令找不到。用户只说「让 /api/xxx 返回 …」「造份假数据联调」「把 mock 跑起来」「新建一个 mock 服务」「看看有几个 mock 服务」「给某个服务配个 mock 规则」也用本 skill。前端单测里的 jest.mock / vi.mock、MSW handler 这类代码层 mock 不归本 skill。
 ---
 
 # 定制 vjtools 的 mock 接口数据
@@ -16,14 +16,14 @@ vjtools 的 mock 服务按「规则」拦截请求并返回自定义 JSON。本 
 ## 第 0 步：确认 vjtools 可用且是最新版
 
 ```bash
-vjtools mock rule --help | grep set-sequence
+vjtools mock --help | grep -w add
 # PATH 上没有时，看 app 内置的那个（app 每次启动都会生成；路径带空格，必须加引号）
-"$HOME/Library/Application Support/vjtools/bin/vjtools" mock rule --help | grep set-sequence
+"$HOME/Library/Application Support/vjtools/bin/vjtools" mock --help | grep -w add
 ```
 
 - 有输出 → 可用。只有 app 内置的那个能用时，下文的 `vjtools …` 都换成带引号的完整路径，
   并提示用户在 app「开发环境体检」页点「安装到命令行」。
-- 能运行但没有 `set-sequence`（用着用着报 `unknown command '…'` 也一样）→ 版本旧。征得用户同意后升级：
+- 能运行但没有 `add`（用着用着报 `unknown command '…'` / `unknown option '--service'` 也一样）→ 版本旧。征得用户同意后升级：
   npm 包 `npm i -g vjtools-cli@latest`；app 内置的升级 app 并打开一次。
 - 都找不到 → 请用户二选一并征得同意：装了 app 的，升级到最新版并打开一次；没装的，
   `npm i -g vjtools-cli`（Node ≥ 22.12）。用户不让装就停下来说明，装了 app 的可以在 app 的 mock 配置页手动操作。
@@ -34,14 +34,45 @@ vjtools mock rule --help | grep set-sequence
 
 | 用户要的 | 去哪 |
 |---|---|
+| 查看 / 新建 / 删除 / 切换默认 mock 服务，或指定某个服务操作 | 「多服务管理与定位」 |
 | 改接口返回、造假数据、建联调场景、模拟 500 / 超时、分页返回不同数据、轮询 / 第几次才成功、存真实响应 | 「场景工作流」 |
-| mock 没生效、返回不对、分不清走的是 mock 还是真后端 | 「排障」表 |
+| mock 没生效、返回不对、改错服务、端口冲突、分不清走的是 mock 还是真后端 | 「排障」表 |
 | 启停 mock、看状态 / 日志 / 请求历史、重新拉 swagger | 「启停 mock、查状态与请求历史」 |
-| 改后端代理地址、Swagger 源服务器、监听地址等配置 | 「修改配置」 |
+| 改服务名称、后端代理地址、Swagger 源服务器、监听地址 / 端口等配置 | 「修改配置」 |
 
-只有第一类要问场景名。排障、启停、改配置直接做；排障查到确实要改规则了，再进场景工作流。
+**动手前先瞄准服务**：无论走上面哪一条，只要不确定用户有几个服务（或用户提到了具体服务名 / 端口），先跑一次 `vjtools mock ls`——只有 1 个服务就直接按默认走、不必多问；有多个服务时先按下一节定好目标服务 ID，后续全流程命令统一带上 `--service <ID>`。
+
+只有改规则 / 建场景这一类要问场景名。排障、启停、改配置、增删服务直接按对应章节做；排障查到确实要改规则了，再进场景工作流。
+
+## 多服务管理与定位
+
+vjtools CLI 是 app 的 mock 基层（app 的「Mock 服务列表」直接复用同一套实现），支持同时运行多个相互独立的 Mock 服务（各自隔离端口、spec、规则、场景、请求历史、录制和日志）：
+
+```bash
+vjtools mock ls                                             # 列出全部服务、默认标记、端口、运行状态与端口占用
+vjtools mock add 运营端 --id svc-ops --port 3003 --copy-from default   # 新建服务（--id/--port 不传自动分配；--default 设为默认）
+vjtools mock use <ID或名称>                                  # 切换默认服务（不传 --service 时的目标）
+vjtools mock config --service <ID> --name 新名称             # 重命名或改端口 / 后端 / spec
+vjtools mock rm <ID或名称>                                   # 删除服务（自动停机并清理非默认服务的隔离目录，至少保留 1 个；删前先确认）
+```
+
+- **只有 1 个服务** → 所有命令都不需要带 `--service`，直接按默认服务操作，不必多问。
+- **有多个服务**：
+  - 用户已指明服务名 / ID / 端口 → 对照 `vjtools mock ls` 拿到它的 **ID**。
+  - 没指明且看不出要改哪一个 → 把 `vjtools mock ls` 的服务列表（标注 `[默认]` 和正在运行的）列给用户确认。
+- **指定服务的方式**：除 `ls`/`add`/`rm`/`use` 外，所有 `vjtools mock …` 与 `vjtools mock rule …` 命令都支持 `-s / --service <ID或名称>`
+  （放在 `mock` 后、`rule` 后或子命令后均可），也支持环境变量 `VJTOOLS_MOCK_SERVICE=<ID>`。
+  选定非默认服务后，后续整套命令（含 `routes`、`sample`、`rule`、`start`、`history`、`base`、`reset-sequence`）都要带同一个服务：
+  每条独立命令显式传 `--service <ID>`（同一段脚本 / 单次 shell 里也可用 `export VJTOOLS_MOCK_SERVICE=<ID>`），免得漏传改到默认服务。
+- **别把 `--service` 错用在 `add`/`rm`/`use` 上**：`add` 指定新服务 ID 用 `--id <ID>`（传 `--service` 会被忽略导致生成随机 ID），复制已有服务配置用 `--copy-from <已有服务>`；`rm` 和 `use` 直接把目标服务作为位置参数传入。
+- **新建后要启动必须有 spec**：`mock add` 不配 `--spec-dir` / `--copy-from` 时直接 `mock start` 会报「还没有 OpenAPI spec」；要么新建时带 `--spec-dir` / `--copy-from`，要么配 `--swagger-server` 后跑 `vjtools mock gen --service <ID>`。
+- **优先用服务 ID 而不是名称**：多个服务允许同名，传名称撞名时会报错并列出候选 ID；显式传空值 `--service ""`
+  也会直接报错，防止脚本里空变量静默落到默认服务。
+- **删除前先确认**：`vjtools mock rm` 会停掉对应后台进程并删除该服务的隔离规则与场景目录（删除 `default` 时仅移出配置，不删根 `mock-assets/`），执行前需征得用户确认。
 
 ## 场景工作流
+
+> 多服务时，场景列表与「← 当前应用中」标记均按服务独立隔离；操作非默认服务时，下面每一步命令都要带同一个 `--service <ID>`。
 
 1. **确定场景名**。用户在请求里已经点名了场景就直接用，不必再问。否则先跑 `vjtools mock rule scenes` 再问：
    - 有标着「← 当前应用中」的场景 → 把它当默认选项问：「要直接改正在用的「X」，还是新建一个场景？」
@@ -174,7 +205,7 @@ EOF
 
 # 条件可叠加（全部相等才命中），三类都可重复传：--when-query page=1 --when-header x-role=admin --when-body filter.type=hot
 
-# 变体也可以单独带 --status/--delay/--disabled；删除单个变体：
+# 变体也可以单独带 --status/--delay/--disabled/--enabled；删除单个变体：
 vjtools mock rule rm-variant --scene 订单联调 --method GET --path /api/orders --name 分页第2页
 ```
 
@@ -225,10 +256,11 @@ vjtools mock reset-sequence   # 想重测：所有规则的按次返回下一次
 ## 启停 mock、查状态与请求历史
 
 ```bash
-vjtools mock status              # 先看在不在跑、是谁启动的；退出码 3 = 没在跑
+vjtools mock ls                  # 列出全部 Mock 服务、默认标记、端口、运行状态与端口占用
+vjtools mock status              # 先看目标服务在不在跑、是谁启动的；退出码 3 = 没在跑
 vjtools mock start               # 后台启动，健康检查通过才返回；已在跑会直接说明，不会起第二个
-vjtools mock stop                # 停掉后台进程（命令行和 app 起的是同一个）
-vjtools mock restart             # 重启（会清空请求历史；改配置会自动重启，一般用不上）
+vjtools mock stop                # 停掉该服务的后台进程（命令行和 app 起的是同一个）
+vjtools mock restart             # 重启（会清空该服务的请求历史；改配置会自动重启，一般用不上）
 vjtools mock logs -n 50          # 后台日志（启动失败、重启原因都在这里）
 
 vjtools mock routes 登录 --method POST   # 在 spec 里搜接口（路径 / 摘要 / operationId；多个词需全部命中），定位 --path 用
@@ -240,11 +272,11 @@ vjtools mock history --id 12     # 单条的完整请求体 / 响应体
 vjtools mock reset-sequence      # 按次返回的计数清零（没在跑时直接说明、退出码 0）
 ```
 
-要解析结果时加 `--json`：`status`、`routes`、`describe`、`history`、`config` 都支持，比解析文字输出可靠。
+以上命令（除 `ls` 外）均可加 `--service <ID或名称>` 指定服务。要解析结果时加 `--json`：`ls`、`add`、`rm`、`use`、`status`、`routes`、`describe`、`history`、`config` 都支持，比解析文字输出可靠。**不要执行 `vjtools mock serve` 或 `vjtools mock logs -f`**——两者都是前台阻塞命令，会挂住终端调用；启动用 `start`，看日志用 `logs -n 50`。
 
-- 用户要联调或要你验证效果、而 mock 没在跑时，直接 `vjtools mock start`，不要回头去改规则文件。
-- **只停你自己为了验证而启动的 mock**：app 和命令行共用同一个后台进程，用户可能正在 app 里用它
-  （`status` 的「启动方式」写明是谁起的）。端口被别的数据目录的 mock 占着时照提示处理，别去停它。
+- 用户要联调或要你验证效果、而对应 mock 没在跑时，直接 `vjtools mock start`（非默认服务带上 `--service <ID>`），不要回头去改规则文件。
+- **只停你自己为了验证而启动的 mock**：每个服务各自运行一个后台进程，且同一服务在 app 和命令行共用同一个进程，用户可能正在 app 里用它
+  （`status` 的「启动方式」写明是谁起的）。端口被同数据目录另一个 Mock 服务或别的数据目录的 mock 占着时照提示处理，别误停对方。
 - `start` 报「还没有 OpenAPI spec」或「spec 目录里还没有 OpenAPI 文件」→ 按提示二选一：配 `--swagger-server` 后 `vjtools mock gen`，或 `--spec-dir`
   指向已有文件。首次使用也可以一步到位：`vjtools mock init --swagger-server <url> --backend <url>`。
 - 「这条走的是 mock 还是真后端」「规则怎么没命中」先看 `history`：`kind` 是 `mock` / `proxy` / `proxy-error` / `miss`，
@@ -253,18 +285,18 @@ vjtools mock reset-sequence      # 按次返回的计数清零（没在跑时直
 
 ## 修改配置
 
-后端代理地址、Swagger 源服务器、监听地址 / 端口等在 `config.json`，**不走场景流程**：
-`vjtools mock config` 查看；`vjtools mock config --backend <url>` / `--swagger-server <url>` 修改（传 `""` 清空），
-运行中的 mock 会自动重启生效。改了 Swagger 源要接着 `vjtools mock gen`。
+服务名称、后端代理地址、Swagger 源服务器、监听地址 / 端口等在 `config.json`，**不走场景流程**：
+`vjtools mock config` 查看；`vjtools mock config --name <名称>` / `--backend <url>` / `--swagger-server <url>` / `--port <端口>` 修改（可选字段 `--backend` / `--swagger-server` / `--spec-dir` / `--service-address` 可传 `""` 清空；`--name` / `--host` / `--port` 不可为空），
+改影响 server 的字段时运行中的目标服务会自动重启生效，不会影响其他在跑的服务；改端口时会自动校验不与同数据目录里其他服务冲突。改了 Swagger 源要接着 `vjtools mock gen`。
 各项含义、重启失败怎么办、`--host` 怎么填见 `references/operations.md`「修改配置」。
 
 ## 收尾自检
 
-已应用（或直接改了活动规则）时，mock server 已自动热载，用请求本身确认效果，别只写不看：
+已应用（或直接改了活动规则）时，mock server 已自动热载，用请求本身确认效果，别只写不看（操作非默认服务时，下面各条命令都要带同一个 `--service <ID>` 或已设置 `VJTOOLS_MOCK_SERVICE`）：
 
 ```bash
-BASE=$(vjtools mock rule base --quiet)   # host/port 从 config.json 读，别猜端口
-curl -fsS "$BASE/__mock/health"          # 先探活：不通说明 mock 没跑 → vjtools mock status / start，别回头改规则
+BASE=$(vjtools mock rule base --quiet)   # host/port 从 config.json 读，别猜端口；非默认服务加 --service <ID>
+curl -fsS "$BASE/__mock/health"          # 先探活并核对 serviceId：不通说明 mock 没跑 → vjtools mock status / start，别回头改规则
 curl -fsS "$BASE/__mock/rules"           # server 此刻实际生效的规则，确认就是你写的那份
 curl -si "$BASE/api/orders?page=2"       # 看实际返回；响应头 x-mock-source 说明是谁给的响应
 vjtools mock reset-sequence              # 上面请求过带 sequence 的接口时必跑，把自检用掉的那项还给用户
@@ -276,10 +308,12 @@ vjtools mock reset-sequence              # 上面请求过带 sequence 的接口
 
 | 症状 | 先查 |
 |---|---|
-| curl 全部连不上 | `vjtools mock status`；没跑就 `vjtools mock start`，起不来看 `vjtools mock logs`，别改文件 |
+| curl 全部连不上 | `vjtools mock status`（多服务先 `vjtools mock ls` 确认端口与服务 ID）；没跑就 `vjtools mock start`，起不来看 `vjtools mock logs`，别改文件 |
 | 分不清这次请求走了 mock 还是真后端 | `vjtools mock history --path <路径>`，再 `--id` 看单条；或看响应头 `x-mock-source` |
-| `/__mock/rules` 里没有你写的规则 | 写进场景了但没「应用」（最常见，看 `apply-scene` 是不是退出码 2）；或 `--file` / `--scene` 指向了别处 |
+| `/__mock/rules` 里没有你写的规则 | 写进场景了但没「应用」（最常见，看 `apply-scene` 是不是退出码 2）；或多服务下漏带 `--service` 写到了默认服务（跑 `vjtools mock ls` 核对）；或 `--file` / `--scene` 指向了别处 |
 | 规则在 `/__mock/rules` 里但没生效 | 先看 `method` 是不是 `"*"` 或没写、`path` 有没有带 `?query`（手改文件留下的，都不会命中）；再看是否有更具体的同 method 规则先命中 |
+| 报「端口被另一个 Mock 服务占用」 | `vjtools mock ls` 看占用端口的服务 ID：决定停对方（`vjtools mock stop --service <对方ID>`）或给当前服务换端口（`vjtools mock config --service <ID> --port <端口>`） |
+| 报「存在多个同名 Mock 服务」 | 用 `vjtools mock ls` 查出对应服务 ID，把 `--service <名称>` 换成 `--service <ID>` |
 | `config` 报「按新配置重启失败」，mock 停了 | 按报错改（端口被占就换端口，spec 目录不存在就改 `--spec-dir`），再 `vjtools mock start` |
 | 返回的不是你写的 response（多了一层 `{rc,code,message,data}`，或是一份假数据） | 规则没命中：这是 swagger 样本或 override 文件（只有它们会套信封）。用 `x-mock-source` / `history` 确认来源是 `openapi-sample` / `file:`，再按上面几行查规则有没有应用、method / path 对不对 |
 | 502 + 没配后端 | 没有任何启用的规则 / override / 控制参数命中，被 `shouldUseMock` 闸门拦住了（`references/request-flow.md`） |

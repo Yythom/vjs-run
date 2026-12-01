@@ -1,20 +1,36 @@
 import { create } from "zustand";
-import { CLEAN_ID, MOCK_ID } from "../constants";
+import { CLEAN_ID } from "../constants";
 import * as logStore from "./log-store";
 import * as statusStore from "./status-store";
+import { useAppConfigStore } from "./app-config-store";
 import { showToast } from "../utils/toast";
+import {
+  DEFAULT_MOCK_SERVICE_ID,
+  findMockService,
+  mockPaneId,
+} from "../../../src/mock/service-id.js";
+
+const stoppingMocks = new Set();
+
+function resolveService(serviceId) {
+  const cfg = useAppConfigStore.getState().appConfig;
+  const svc = findMockService(cfg, serviceId);
+  const id = svc?.id || serviceId || DEFAULT_MOCK_SERVICE_ID;
+  return { id, name: svc?.name || "Swagger Mock", paneId: mockPaneId(id) };
+}
 
 /**
  * 进程层 store。模块级单例，IPC 监听在文件首次 import 时挂一次。
  *
- * 状态：projects 列表 + debugCommand（受控输入）
- * 行为：启停项目 / mock、清理日志、刷新列表
+ * 状态：projects 列表 + debugCommand（受控输入） + 各 mock 服务生成 spec 的进行中状态
+ * 行为：启停项目 / 多实例 mock、清理日志、刷新列表
  *
  * 日志统一走 logStore；status 统一走 statusStore，组件分别用各自的 hook 订阅。
  */
 export const useRunnerStore = create((set, get) => ({
   projects: [],
   debugCommand: "",
+  generatingMockSpecs: {}, // serviceId -> boolean
 
   setDebugCommand: (debugCommand) => set({ debugCommand }),
 
@@ -64,57 +80,93 @@ export const useRunnerStore = create((set, get) => ({
     }
   },
 
-  startMock: async () => {
-    statusStore.set(MOCK_ID, "starting");
-    logStore.append(MOCK_ID, "\x1b[35m══════════════════════════════\x1b[0m\n");
-    logStore.append(MOCK_ID, "\x1b[35m▶ 启动 Swagger Mock\x1b[0m\n");
-    logStore.append(MOCK_ID, "\x1b[35m══════════════════════════════\x1b[0m\n");
+  startMock: async (serviceId) => {
+    const { id, name, paneId } = resolveService(serviceId);
+    statusStore.set(paneId, "starting");
+    logStore.append(paneId, "\x1b[35m══════════════════════════════\x1b[0m\n");
+    logStore.append(paneId, `\x1b[35m▶ 启动 ${name}\x1b[0m\n`);
+    logStore.append(paneId, "\x1b[35m══════════════════════════════\x1b[0m\n");
 
-    const result = await window.electronAPI.startMock();
+    const result = await window.electronAPI.startMock(id);
     showToast(
-      result.success ? "Swagger Mock 已启动" : `启动失败: ${result.error}`,
+      result.success ? `${name} 已启动` : `启动失败: ${result.error}`,
       result.success ? "success" : "error",
     );
     if (!result.success) {
-      statusStore.set(MOCK_ID, "error");
+      statusStore.set(paneId, "error");
     }
   },
 
-  stopMock: async () => {
-    statusStore.set(MOCK_ID, "stopped");
-    const result = await window.electronAPI.stopMock();
-    showToast(
-      result.success ? "Swagger Mock 已停止" : `停止失败: ${result.error}`,
-      result.success ? "success" : "error",
-    );
+  stopMock: async (serviceId) => {
+    const { id, name, paneId } = resolveService(serviceId);
+    if (stoppingMocks.has(id)) return;
+    stoppingMocks.add(id);
+    try {
+      const result = await window.electronAPI.stopMock(id);
+      if (result.success) {
+        statusStore.set(paneId, "stopped");
+      }
+      showToast(
+        result.success ? `${name} 已停止` : `停止失败: ${result.error}`,
+        result.success ? "success" : "error",
+      );
+    } finally {
+      stoppingMocks.delete(id);
+    }
   },
 
   /**
-   * 重新检查 mock 后台进程：app 开着时在终端 vjtools mock start 的，手动点刷新时接上。
-   * 静默对齐状态，只有「界面显示没跑、其实在跑」时提示一下
+   * 重新检查指定服务的 mock 后台进程：app 开着时在终端 vjtools mock start 的，手动点刷新时接上。
    */
-  refreshMockStatus: async () => {
-    const prev = statusStore.get(MOCK_ID);
-    const result = await window.electronAPI.refreshMockStatus();
+  refreshMockStatus: async (serviceId) => {
+    const { id, name, paneId } = resolveService(serviceId);
+    const prev = statusStore.get(paneId);
+    const result = await window.electronAPI.refreshMockStatus(id);
     if (!result.success) {
-      showToast(`检查 Mock 状态失败: ${result.error}`, "error");
+      showToast(`检查 ${name} 状态失败: ${result.error}`, "error");
       return;
     }
-    // 主进程状态没变时不会推 process-status，这里以返回值为准对齐一次
-    statusStore.set(MOCK_ID, result.status);
+    statusStore.set(paneId, result.status);
     if (result.status === "running" && prev !== "running") {
       const from = result.running?.ownerLabel ? `（${result.running.ownerLabel}）` : "";
-      showToast(`已接上运行中的 Mock ${result.running?.url || ""}${from}`, "success");
+      showToast(`已接上运行中的 ${name} ${result.running?.url || ""}${from}`, "success");
     }
   },
 
-  /** 独立操作：从 swagger 源服务器生成 OpenAPI JSON 到 mockSpecPath 目录 */
-  generatingMockSpec: false,
-  generateMockSpec: async () => {
-    if (get().generatingMockSpec) return;
-    set({ generatingMockSpec: true });
+  /** 批量刷新全部 Mock 服务的运行状态 */
+  refreshAllMockStatuses: async () => {
+    const services = useAppConfigStore.getState().appConfig.mockServices || [];
+    const prevMap = new Map(services.map((s) => [s.id, statusStore.get(mockPaneId(s.id))]));
+    const result = await window.electronAPI.refreshAllMockStatuses();
+    if (!result?.success) {
+      showToast(`检查 Mock 状态失败: ${result?.error || "未知错误"}`, "error");
+      return;
+    }
+    let newlyAttached = 0;
+    const entries = [];
+    for (const svc of services) {
+      const item = result[svc.id];
+      if (!item) continue;
+      entries.push([mockPaneId(svc.id), item.status]);
+      if (item.status === "running" && prevMap.get(svc.id) !== "running") {
+        newlyAttached++;
+      }
+    }
+    if (entries.length) statusStore.setMany(entries);
+    if (newlyAttached > 0) {
+      showToast(`已接上 ${newlyAttached} 个运行中的 Mock 服务`, "success");
+    }
+  },
+
+  /** 独立操作：从 swagger 源服务器生成 OpenAPI JSON 到指定服务的 specPath 目录 */
+  generateMockSpec: async (serviceId) => {
+    const { id } = resolveService(serviceId);
+    if (get().generatingMockSpecs[id]) return;
+    set((s) => ({
+      generatingMockSpecs: { ...s.generatingMockSpecs, [id]: true },
+    }));
     try {
-      const result = await window.electronAPI.generateMockSpec();
+      const result = await window.electronAPI.generateMockSpec(id);
       if (result.success) {
         const failedNote = result.failed?.length
           ? `（失败: ${result.failed.map((f) => f.type).join(", ")}）`
@@ -127,7 +179,9 @@ export const useRunnerStore = create((set, get) => ({
         showToast(`生成失败: ${result.error}`, "error");
       }
     } finally {
-      set({ generatingMockSpec: false });
+      set((s) => ({
+        generatingMockSpecs: { ...s.generatingMockSpecs, [id]: false },
+      }));
     }
   },
 
@@ -136,14 +190,18 @@ export const useRunnerStore = create((set, get) => ({
     const nextProjects = projectData || [];
     set({ projects: nextProjects });
 
-    // 初始化所有 id 的 status（保留旧值；新 id 默认 stopped）
+    const mockServices = useAppConfigStore.getState().appConfig.mockServices || [];
+    const mockEntries = mockServices.map((s) => {
+      const pid = mockPaneId(s.id);
+      return [pid, statusStore.get(pid)];
+    });
+
     statusStore.setMany([
-      [MOCK_ID, statusStore.get(MOCK_ID)],
+      ...mockEntries,
       [CLEAN_ID, statusStore.get(CLEAN_ID)],
       ...nextProjects.map((p) => [p.id, statusStore.get(p.id)]),
     ]);
 
-    // backend 视为「正在跑」的批量标 running
     const running = await window.electronAPI.getRunning();
     if ((running || []).length > 0) {
       statusStore.setMany(running.map((id) => [id, "running"]));
@@ -157,7 +215,6 @@ if (typeof window !== "undefined" && window.electronAPI && !window.__RUNNER_WIRE
   window.electronAPI.onProcessStatus(({ projectId, status }) => {
     const prev = statusStore.get(projectId);
 
-    // 仅在「非 error → error」过渡时注入红色横幅，避免重复触发时多条
     if (status === "error" && prev !== "error") {
       logStore.append(
         projectId,
@@ -174,7 +231,6 @@ if (typeof window !== "undefined" && window.electronAPI && !window.__RUNNER_WIRE
     }
   });
 
-  // 首次拉取项目列表
   useRunnerStore.getState().refreshProjects();
 
   window.__RUNNER_WIRED__ = true;
@@ -182,19 +238,21 @@ if (typeof window !== "undefined" && window.electronAPI && !window.__RUNNER_WIRE
 
 // ─── 便捷 API ────────────────────────────────────────────────────────────────
 
-// 响应式（订阅切片，组件 re-render 跟随）
 export const useProjects = () => useRunnerStore((s) => s.projects);
 export const useDebugCommand = () => useRunnerStore((s) => s.debugCommand);
 
-// 稳定的 action 函数（zustand 在 create 时一次性 bind，引用永远不变）
 export const setDebugCommand = (v) => useRunnerStore.getState().setDebugCommand(v);
 export const startProject = (id) => useRunnerStore.getState().startProject(id);
 export const stopProject = (id) => useRunnerStore.getState().stopProject(id);
 export const runDebugCommand = (id) => useRunnerStore.getState().runDebugCommand(id);
-export const startMock = () => useRunnerStore.getState().startMock();
-export const stopMock = () => useRunnerStore.getState().stopMock();
-export const refreshMockStatus = () => useRunnerStore.getState().refreshMockStatus();
-export const generateMockSpec = () => useRunnerStore.getState().generateMockSpec();
-export const useGeneratingMockSpec = () =>
-  useRunnerStore((s) => s.generatingMockSpec);
+export const startMock = (serviceId) => useRunnerStore.getState().startMock(serviceId);
+export const stopMock = (serviceId) => useRunnerStore.getState().stopMock(serviceId);
+export const refreshMockStatus = (serviceId) =>
+  useRunnerStore.getState().refreshMockStatus(serviceId);
+export const refreshAllMockStatuses = () =>
+  useRunnerStore.getState().refreshAllMockStatuses();
+export const generateMockSpec = (serviceId) =>
+  useRunnerStore.getState().generateMockSpec(serviceId);
+export const useGeneratingMockSpec = (serviceId = DEFAULT_MOCK_SERVICE_ID) =>
+  useRunnerStore((s) => Boolean(s.generatingMockSpecs[serviceId]));
 export const refreshProjects = () => useRunnerStore.getState().refreshProjects();
