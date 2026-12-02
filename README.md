@@ -1,16 +1,16 @@
 # vjtools
 
-> 桌面端项目启动控制台 —— 一站式管理本地项目的启动、mock 联调与日志。
+> 桌面端接口 Mock 与开发工具箱 —— 一站式管理多实例接口 Mock 联调、OpenAPI 转换与常用开发工具。
 
 基于 Electron 构建,目前**仅支持 macOS(Apple Silicon / arm64)**。
 
 ## 功能概览
 
-- **项目控制台** —— 集中启动/停止本地项目进程,实时查看输出日志。
 - **Mock 服务** —— 内置多实例 mock server（可同时运行多个独立 Mock 服务，各自隔离端口、spec、规则、场景、录制与历史），支持路径占位符(`/api/user/{id}`)、变体、按次返回与热载。
+- **OpenAPI 转换** —— 支持从 Swagger URL 或本地文件转换为 OpenAPI JSON。
+- **运维与开发工具** —— 开发环境体检、端口占用管理、应用缓存清理、统计数据计算。
 - **配置管理** —— 基于 `electron-store`,配置落在 `~/Library/Application Support/vjtools/config.json`。
-- **自动更新** —— 基于 `electron-updater`,设置页可手动检查更新。
-- **monorepo 清理** —— 一键清理工作区。
+- **自动更新** —— 基于 `electron-updater`,侧栏底部可手动检查更新。
 
 ## 开发
 

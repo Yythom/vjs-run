@@ -7,8 +7,6 @@ import { mockPaneId } from "../../../src/mock/service-id.js";
 import { showToast } from "../utils/toast";
 import UpdateChecker from "../components/update-checker";
 
-import useModalNav from "../hooks/use-modal-nav";
-
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 480;
 const SIDEBAR_DEFAULT_WIDTH = 248;
@@ -19,24 +17,11 @@ function clampSidebarWidth(width) {
 
 function NavigationMenuItem({ icon, label, path, activePath }) {
   const navigate = useNavigate();
-  const openModal = useModalNav();
-  // 精确匹配或者当 path="/" 时匹配以 /projects 开头的子路径，或者非根路径的前缀匹配
-  const selected =
-    activePath === path ||
-    (path === "/" && activePath.startsWith("/projects")) ||
-    (path !== "/" && activePath.startsWith(path));
-
-  const handleClick = () => {
-    if (path === "/mock-service") {
-      openModal(path);
-    } else {
-      navigate(path);
-    }
-  };
+  const selected = activePath === path || activePath.startsWith(`${path}/`);
 
   return (
     <div
-      onClick={handleClick}
+      onClick={() => navigate(path)}
       className={clsx(
         // 只过渡颜色：transition-all 会把选中/未选中的字重差异做成逐帧动画，每帧都要重排
         "group relative mx-2 flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs select-none mb-0.5",
@@ -64,7 +49,7 @@ function MockMenuHeader() {
   const runningCount = useRunningCount(services.map((s) => mockPaneId(s.id)));
 
   return (
-    <div className="flex items-center gap-1.5 px-3.5 py-1.5 text-[10px] font-bold tracking-wider uppercase text-slate-400 shrink-0 select-none mt-3">
+    <div className="flex items-center gap-1.5 px-3.5 py-1.5 text-[10px] font-bold tracking-wider uppercase text-slate-400 shrink-0 select-none">
       <span className="flex-1 flex items-center gap-1.5 text-slate-500 font-semibold tracking-normal">
         <svg className="w-3.5 h-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 3.104v5.714a2.25 2.25 0 0 1-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 0 1 4.5 0m0 0v5.714c0 .597.237 1.17.659 1.591L19.8 15.3M14.25 3.104c.251.023.501.05.75.082M19.8 15.3l-1.57.943A4.5 4.5 0 0 1 15.938 17H8.062a4.5 4.5 0 0 1-2.292-.757L4.2 15.3m15.6 0-1.8-1.08A2.25 2.25 0 0 0 16.8 14H7.2a2.25 2.25 0 0 0-1.2.32L4.2 15.3" />
@@ -141,7 +126,7 @@ export default function Sidebar() {
     window.addEventListener("pointerup", handlePointerUp);
   };
 
-  // 打开 modal 时 pathname 变成 /repos/... 这类 modal 路由，选中态要跟着背后那一页走，
+  // 打开 modal 时 pathname 变成 /mock-service/... 这类 modal 路由，选中态要跟着背后那一页走，
   // 否则一开弹窗侧栏高亮就熄灭、关掉又亮起
   const activePath = location.state?.backgroundLocation?.pathname || location.pathname;
 
@@ -155,31 +140,6 @@ export default function Sidebar() {
       style={{ width }}
     >
       <div className="sidebar-scroll flex-1 overflow-y-auto flex flex-col py-2.5 gap-1">
-        {/* 概览区 */}
-        <div className="flex items-center gap-1.5 px-3.5 py-1.5 text-[10px] font-bold tracking-wider uppercase text-slate-400 shrink-0 select-none">
-          控制台
-        </div>
-        <NavigationMenuItem
-          icon={
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z" />
-            </svg>
-          }
-          label="项目管理"
-          path="/"
-          activePath={activePath}
-        />
-        <NavigationMenuItem
-          icon={
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 0 1-1.043 3.296 3.745 3.745 0 0 1-3.296 1.043A3.745 3.745 0 0 1 12 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 0 1-3.296-1.043 3.745 3.745 0 0 1-1.043-3.296A3.745 3.745 0 0 1 3 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 0 1 1.043-3.296 3.746 3.746 0 0 1 3.296-1.043A3.746 3.746 0 0 1 12 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 0 1 3.296 1.043 3.746 3.746 0 0 1 1.043 3.296A3.745 3.745 0 0 1 21 12Z" />
-            </svg>
-          }
-          label="改动测试"
-          path="/range-test"
-          activePath={activePath}
-        />
-
         {/* Mock 服务区 */}
         <MockMenuHeader />
         <NavigationMenuItem

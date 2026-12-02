@@ -3,7 +3,7 @@
 //   - 用户漏填某些字段时的兜底
 //
 // 这里不做任何硬编码：mockSpecPath 默认为空 → 启动 mock 前会强制要求用户在
-// Settings 里填路径；frontendProjectGroups 默认为空数组 → 引导用户在 UI 新增 Repo。
+// Settings 里填路径。
 //
 // mockDataDir / mockRulesFile 由 app.whenReady 阶段的 ensureUserMockAssets()
 // 写入 userData 目录后，再覆盖到 DEFAULT_CONFIG 的对应字段。
@@ -27,9 +27,6 @@ export const DEFAULT_MOCK_SERVICE = {
 };
 
 export const DEFAULT_CONFIG = {
-  // 用户在 UI 里新增 Repo；首次启动空列表，避免硬编码绝对路径换机就报错
-  frontendProjectGroups: [],
-
   // 多 Mock 服务列表（每个服务配置、规则、场景、日志、运行态各自独立）
   mockServices: [{ ...DEFAULT_MOCK_SERVICE }],
   defaultMockServiceId: DEFAULT_MOCK_SERVICE_ID,
@@ -54,14 +51,4 @@ export const DEFAULT_CONFIG = {
 
   // 端口占用查看器默认监听的端口
   watchedPorts: [3000, 3001, 5173, 3002],
-
-  // 改动测试台：把 commit-range-test 派给 T3 Code 跑。provider / model 是 T3 里的
-  // provider 实例 id 和模型 slug；recordsDir 和 skill 的产物目录约定一致；
-  // skillDir 是 commit-range-test 的安装目录（也可直接填 coverage.mjs 的路径）
-  rangeTest: {
-    provider: "magpie",
-    model: "commandcode/deepseek/deepseek-v4.1-flash-fast[1m]",
-    recordsDir: "~/test-records",
-    skillDir: "~/.claude/skills/commit-range-test",
-  },
 };

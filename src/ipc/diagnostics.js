@@ -2,7 +2,6 @@
 //   - check-env：体检面板，检测 node/pnpm/git 等工具是否就绪
 //   - install-cli / uninstall-cli：把 app 内置的 vjtools 命令装到 PATH / 从 PATH 移除（见 services/cli-shim.js）
 //   - check-ports / kill-single-port：端口占用查看器
-//   - run-project-command：在项目目录里执行调试命令（流式日志）
 
 import { exec, execFile } from "node:child_process";
 import { app, ipcMain, dialog } from "electron";
@@ -12,9 +11,6 @@ import path from "node:path";
 import { ipcSafe } from "./safe.js";
 import { buildSpawnEnv } from "../shell-env.js";
 import { killPort } from "../port-utils.js";
-import { getProjectById, getProjectRepo } from "../config/lookup.js";
-import { runStreaming } from "../process-manager.js";
-import { sendLog } from "../ui-channel.js";
 import {
   cliShimPath,
   findCliLinks,
@@ -194,37 +190,6 @@ async function inspectOnePort(port) {
   });
 }
 
-// ─── 调试命令（run-project-command）─────────────────────────────────────────
-
-async function execDebugCommand(_, { projectId, command }) {
-  const id = String(projectId);
-  const project = getProjectById(id);
-  if (!project) return { success: false, error: "Project not found" };
-
-  const cmd = String(command || "").trim();
-  if (!cmd) return { success: false, error: "Command is empty" };
-
-  const repo = getProjectRepo(project);
-  if (!repo.path) return { success: false, error: `${repo.label} 路径未配置` };
-
-  // 记录命令头，方便在同一日志面板区分手动调试输出
-  sendLog(id, `\x1b[35m🛠 Debug command (${project.name})\x1b[0m\n`);
-
-  try {
-    const { code } = await runStreaming(id, cmd, { cwd: repo.path });
-    sendLog(
-      id,
-      code === 0
-        ? `\x1b[32m✔ Debug command finished (code ${code})\x1b[0m\n`
-        : `\x1b[31m✗ Debug command exited with code ${code}\x1b[0m\n`,
-    );
-    return { success: code === 0, code };
-  } catch (err) {
-    sendLog(id, `\x1b[31m✗ Debug command error: ${err.message}\x1b[0m\n`);
-    return { success: false, error: err.message };
-  }
-}
-
 // ─── 注册入口 ────────────────────────────────────────────────────────────────
 
 export function registerDiagnosticsIpc() {
@@ -264,9 +229,6 @@ export function registerDiagnosticsIpc() {
     }
     return killPort(port);
   });
-
-  // 在项目目录执行调试命令（注意保留原 ipcMain.handle 形态以维持 { success, code } 返回）
-  ipcMain.handle("run-project-command", execDebugCommand);
 
   // 导出日志到本地文件，去除 ANSI 颜色控制字符
   ipcMain.handle("export-log", async (_, { logText, defaultFilename }) => {

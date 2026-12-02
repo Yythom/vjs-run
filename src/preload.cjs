@@ -8,7 +8,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("electronAPI", {
   // ── 配置管理 ────────────────────────────────────────────────────────────────
 
-  // 获取当前用户配置（frontendProjectGroups、mock 相关字段等）
+  // 获取当前用户配置（mockServices、watchedPorts、sidebarWidth 等）
   getConfig: () => ipcRenderer.invoke("get-config"),
 
   // 更新用户配置，传入需要修改的字段（partial update），保存后热生效
@@ -20,18 +20,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return () => ipcRenderer.removeListener("config-changed", handler);
   },
 
-  // ── 前端项目 ────────────────────────────────────────────────────────────────
+  // ── 窗口与系统工具 ──────────────────────────────────────────────────────────
 
-  // 获取前端项目列表（由 main.js 中的分组配置动态派生）
-  getProjects: () => ipcRenderer.invoke("get-projects"),
-
-  // 启动指定项目的开发服务器，传入项目 id
-  startProject: (projectId) => ipcRenderer.invoke("start-project", projectId),
-
-  // 停止指定项目的开发服务器，传入项目 id
-  stopProject: (projectId) => ipcRenderer.invoke("stop-project", projectId),
-
-  // 获取当前正在运行的项目 id 列表，用于窗口刷新时同步 UI 状态
+  // 获取当前正在运行的 Mock 服务面板 id 列表，用于窗口刷新时同步 UI 状态
   getRunning: () => ipcRenderer.invoke("get-running"),
 
   // 选择文件夹，返回选择的目录绝对路径，取消返回 null
@@ -192,16 +183,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
         : { ...(opts || {}), ...(serviceId ? { serviceId } : {}) },
     ),
 
-  // 清理 monorepo：删除指定仓库下的 node_modules / dist / .turbo / build 目录
-  cleanMonorepo: (repoKey) => ipcRenderer.invoke("clean-monorepo", { repoKey }),
-
-  // 一键重装：清理后在指定仓库执行 pnpm install
-  reinstallMonorepo: (repoKey) =>
-    ipcRenderer.invoke("reinstall-monorepo", { repoKey }),
-
-  // 终止进行中的清理 / 重装
-  stopCleanMonorepo: () => ipcRenderer.invoke("stop-clean-monorepo"),
-
   // 开发环境体检：并发检测 node / pnpm / git / brew / mock-skill 等环境版本，返回结果数组
   checkEnv: () => ipcRenderer.invoke("check-env"),
 
@@ -217,21 +198,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // 单端口 kill：用于端口查看器中逐行操作
   killSinglePort: (port) => ipcRenderer.invoke("kill-single-port", { port }),
 
-  // 在指定项目目录执行一条调试命令（用于打包后排查问题）
-  runProjectCommand: (projectId, command) =>
-    ipcRenderer.invoke("run-project-command", { projectId, command }),
+  getLog: (paneId) => ipcRenderer.invoke("get-log", paneId),
 
-  getProjectLog: (projectId) =>
-    ipcRenderer.invoke("get-project-log", projectId),
+  openWindow: (route) => ipcRenderer.invoke("open-window", route),
 
-  openLogsWindow: () =>
-    ipcRenderer.invoke("open-logs-window"),
-
-  openWindow: (route) =>
-    ipcRenderer.invoke("open-window", route),
-
-  closeWindow: () =>
-    ipcRenderer.invoke("close-window"),
+  closeWindow: () => ipcRenderer.invoke("close-window"),
 
   // 导出日志到本地文件
   exportLog: (logText, defaultFilename) =>
@@ -298,45 +269,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
     const handler = (_, data) => callback(data);
     ipcRenderer.on("mock-recording", handler);
     return () => ipcRenderer.removeListener("mock-recording", handler);
-  },
-
-  // ── 改动测试台（commit-range-test 派给 T3 Code 跑）──────────────────────────────
-
-  // 发起前的候选范围：{ repoPath, branch, head, ahead: { ref, base, count } | null, commits, fetchError }
-  rangeTestCandidates: (payload) => ipcRenderer.invoke("range-test-candidates", payload),
-  // 所有记录（~/test-records/<仓库>/<主题>/）：{ records, recordsDir }
-  rangeTestList: () => ipcRenderer.invoke("range-test-list"),
-  // 发起：{ repoKey, range: { kind, count?, from?, to? }, topic, provider?, model? } → { dir, threadId }
-  //（provider / model 不传就用「T3 设置」里的默认值）
-  rangeTestStart: (payload) => ipcRenderer.invoke("range-test-start", payload),
-  // 详情：{ dir } → { record, status, statusError, thread, threadError }
-  rangeTestDetail: (payload) => ipcRenderer.invoke("range-test-detail", payload),
-  // 改动块核对（慢，按需调）：{ dir } → { check }
-  rangeTestCheck: (payload) => ipcRenderer.invoke("range-test-check", payload),
-  // 确认点回复：{ dir, reply: { confirm, removals, edits, questions, groups, sites, note } }
-  rangeTestReply: (payload) => ipcRenderer.invoke("range-test-reply", payload),
-  // 开测之后的下一步：{ dir, kind: "continue" | "fix-evidence" | "check-offline" | "regress" | "new-thread", commits?, provider?, model? }
-  //（provider / model 只对 new-thread 有效：原线程的模型改不了）
-  rangeTestContinue: (payload) => ipcRenderer.invoke("range-test-continue", payload),
-  // 回归可选的修复提交：{ dir } → { testedHead, commits }
-  rangeTestFixCommits: (payload) => ipcRenderer.invoke("range-test-fix-commits", payload),
-  // 常用 dev 端口的占用情况：→ { ports: [{ port, pid, command, cwd }], note }
-  rangeTestPorts: () => ipcRenderer.invoke("range-test-ports"),
-  // commit-range-test 是否装好、带不带 --json：→ { installed, hasJson, path }
-  rangeTestSkill: () => ipcRenderer.invoke("range-test-skill"),
-  // T3 里能选的 provider 和模型：→ { providers: [{ id, driver, name, enabled, loadsClaudeSkills, models }], error, defaults }
-  rangeTestModels: () => ipcRenderer.invoke("range-test-models"),
-  // 在浏览器里打开 T3 线程
-  rangeTestOpenThread: (payload) => ipcRenderer.invoke("range-test-open-thread", payload),
-  // 读证据里引用的截图（只限产物目录内）：{ dir, path } → { dataUrl }
-  rangeTestAsset: (payload) => ipcRenderer.invoke("range-test-asset", payload),
-  // 在访达里定位一个文件：{ path }
-  rangeTestReveal: (payload) => ipcRenderer.invoke("range-test-reveal", payload),
-  // 产物文件或线程状态变了：{ dir, kind: "files" | "thread" | "thread-error", thread?, error? }
-  onRangeTestChanged: (callback) => {
-    const handler = (_, data) => callback(data);
-    ipcRenderer.on("range-test-changed", handler);
-    return () => ipcRenderer.removeListener("range-test-changed", handler);
   },
 
   // ── 自动升级 ──────────────────────────────────────────────────────────────────

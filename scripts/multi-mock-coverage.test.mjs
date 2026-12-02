@@ -50,11 +50,8 @@ import {
 import { DEFAULT_CONFIG } from "../src/config/defaults.js";
 import {
   applyFlatMockPatch,
-  buildProjectId,
   normalizeConfig,
-  normalizeGroup,
   normalizeMockService,
-  normalizeRangeTest,
 } from "../src/config/normalize.js";
 import { saveConfig } from "../src/config/store.js";
 import {
@@ -387,75 +384,16 @@ test("recorder.js 全分支：续录保留 variants/sequence、过滤条件全�
   }
 });
 
-test("normalize.js 全分支：frontendProjectGroups 校验、sidebarWidth/rangeTest、applyFlatMockPatch 边界", () => {
-  assert.equal(buildProjectId("g1", { key: "p1", name: "P1" }), "g1:p1");
-  assert.equal(buildProjectId("g1", { name: "P1" }), "g1:P1");
-
-  const g = normalizeGroup({ path: "/tmp/repo", projects: [{ name: "web", command: "pnpm dev" }] }, 0);
-  assert.equal(g.key, "repo-1");
-  assert.equal(g.label, "repo-1");
-  assert.equal(g.projects[0].key, "web");
-
-  // 正常多仓库 + 极端 sidebarWidth + rangeTest 未配对回落
+test("normalize.js 全分支：sidebarWidth / watchedPorts / applyFlatMockPatch 边界", () => {
+  // 极端 sidebarWidth 与 watchedPorts 过滤
   const okCfg = normalizeConfig({
-    frontendProjectGroups: [
-      { key: "r1", label: "仓库1", path: "/tmp/r1", projects: [{ key: "a", name: "A", command: "pnpm dev" }] },
-    ],
     sidebarWidth: "not-a-number",
     watchedPorts: [3000, 3000, -1, 70000, 5173],
-    rangeTest: { provider: "only-provider", model: "" },
   });
   assert.equal(okCfg.sidebarWidth, 248);
   assert.deepEqual(okCfg.watchedPorts, [3000, 5173]);
-  assert.equal(okCfg.rangeTest.provider, DEFAULT_CONFIG.rangeTest.provider);
-  assert.equal(
-    normalizeRangeTest({ provider: "p", model: "m", recordsDir: "/r", skillDir: "/s" }).model,
-    "m",
-  );
   assert.equal(normalizeConfig({ sidebarWidth: 999 }).sidebarWidth, 480);
   assert.equal(normalizeConfig({ sidebarWidth: 10 }).sidebarWidth, 220);
-
-  // frontendProjectGroups 全部报错分支
-  assert.throws(
-    () => normalizeConfig({ frontendProjectGroups: [{ key: "r1", label: "R1", path: "" }] }),
-    /路径不能为空/,
-  );
-  assert.throws(
-    () =>
-      normalizeConfig({
-        frontendProjectGroups: [
-          { key: "r1", label: "R1", path: "/a" },
-          { key: "r1", label: "R2", path: "/b" },
-        ],
-      }),
-    /Repo key 重复/,
-  );
-  assert.throws(
-    () =>
-      normalizeConfig({
-        frontendProjectGroups: [
-          { key: "r1", label: "R1", path: "/a", projects: [{ key: "p1", name: "P1", command: "" }] },
-        ],
-      }),
-    /命令不能为空/,
-  );
-  assert.throws(
-    () =>
-      normalizeConfig({
-        frontendProjectGroups: [
-          {
-            key: "r1",
-            label: "R1",
-            path: "/a",
-            projects: [
-              { key: "p1", name: "P1", command: "dev" },
-              { key: "p1", name: "P2", command: "dev" },
-            ],
-          },
-        ],
-      }),
-    /项目 id 重复/,
-  );
 
   // normalizeMockService 缺 id/name/host 默认值
   const autoSvc = normalizeMockService({}, 1);

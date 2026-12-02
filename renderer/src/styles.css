@@ -233,17 +233,6 @@ kbd {
   box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
 }
 
-.project-item .project-btn {
-  opacity: 0;
-}
-.project-item:hover .project-btn,
-.project-item.active .project-btn {
-  opacity: 1;
-}
-.project-item.selected .project-name {
-  color: #0284c7;
-}
-
 .status-badge.running {
   background: rgba(34, 197, 94, 0.15);
   color: #15803d;

@@ -10,9 +10,9 @@
 //         + 写 app 内置 vjtools 命令的启动脚本（仅打包版）
 //      b) initStore：electron-store 加载 userData/config.json
 //      c) createWindow：开窗 + ready-to-show 消白屏
-//      d) 后台预热 shell-env（避免首次启动项目卡 1-3s）
+//      d) 后台预热 shell-env（避免首次体检 / 端口检测卡 1-3s）
 //      b2) 已有 mock 后台进程在跑就接上（命令行或上次 app 拉起的）
-//   5. window-all-closed / before-quit：清项目子进程；mock 后台进程不停（AI / 终端还在用），只断开订阅
+//   5. window-all-closed / before-quit：mock 后台进程不停（AI / 终端还在用），只断开订阅
 
 import { BrowserWindow, app, dialog, nativeImage } from "electron";
 import { DEFAULT_CONFIG } from "./config/defaults.js";
@@ -21,12 +21,10 @@ import { initStore } from "./config/store.js";
 import { ensureUserMockAssets } from "./mock/user-assets.js";
 import { registerContextMenu } from "./services/context-menu.js";
 import { createWindow } from "./services/window.js";
-import { stopRangeTestWatchers } from "./services/range-test/index.js";
 import { cliShimPath, writeCliShim } from "./services/cli-shim.js";
 import { attachIfRunning, detachMock } from "./mock/service.js";
 import { registerAllIpc } from "./ipc/index.js";
 import { buildSpawnEnv } from "./shell-env.js";
-import { stopAllProcesses } from "./process-manager.js";
 
 // ─── 全局兜底 ────────────────────────────────────────────────────────────────
 // 任何异步路径上未处理的错误都不要让 main 进程整体崩掉。
@@ -128,7 +126,6 @@ app
 
 // 所有窗口关闭时：非 macOS 直接退出；macOS 保留进程（Dock 点击可重新打开）
 app.on("window-all-closed", () => {
-  stopAllProcesses();
   if (process.platform !== "darwin") app.quit();
 });
 
@@ -137,11 +134,8 @@ app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 
-// 应用退出前确保所有子进程都被终止，避免孤儿进程
+// 应用退出前断开 mock 订阅
 app.on("before-quit", () => {
-  stopAllProcesses();
   // mock 后台进程不随 app 退出：AI / 终端可能还在用，下次打开 app 会自动接上
   detachMock();
-  // 改动测试台的文件监听和线程轮询；T3 里的线程不受影响，下次打开 app 会重新接上
-  stopRangeTestWatchers();
 });

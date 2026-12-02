@@ -7,8 +7,7 @@ import { useLocation, useNavigate } from "react-router";
  *
  * 用法：
  *   const openModal = useModalNav();
- *   openModal('/settings');
- *   openModal(`/repos/${key}/edit`);
+ *   openModal('/mock-service/default');
  */
 export default function useModalNav() {
   const navigate = useNavigate();

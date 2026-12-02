@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import { CLEAN_ID } from "../constants";
 import * as logStore from "./log-store";
 import * as statusStore from "./status-store";
 import { useAppConfigStore } from "./app-config-store";
@@ -20,65 +19,15 @@ function resolveService(serviceId) {
 }
 
 /**
- * 进程层 store。模块级单例，IPC 监听在文件首次 import 时挂一次。
+ * Mock 运行层 store。模块级单例，IPC 监听在文件首次 import 时挂一次。
  *
- * 状态：projects 列表 + debugCommand（受控输入） + 各 mock 服务生成 spec 的进行中状态
- * 行为：启停项目 / 多实例 mock、清理日志、刷新列表
+ * 状态：各 mock 服务生成 spec 的进行中状态
+ * 行为：启停多实例 mock、同步运行态、生成 spec
  *
  * 日志统一走 logStore；status 统一走 statusStore，组件分别用各自的 hook 订阅。
  */
 export const useRunnerStore = create((set, get) => ({
-  projects: [],
-  debugCommand: "",
   generatingMockSpecs: {}, // serviceId -> boolean
-
-  setDebugCommand: (debugCommand) => set({ debugCommand }),
-
-  startProject: async (id) => {
-    const projectId = String(id);
-    const project = get().projects.find((p) => p.id === projectId);
-
-    statusStore.set(projectId, "starting");
-    logStore.append(projectId, "\x1b[36m══════════════════════════════\x1b[0m\n");
-    logStore.append(projectId, `\x1b[36m▶ 启动 ${project?.name || projectId}\x1b[0m\n`);
-    logStore.append(projectId, "\x1b[36m══════════════════════════════\x1b[0m\n");
-
-    const result = await window.electronAPI.startProject(projectId);
-    if (!result.success) {
-      statusStore.set(projectId, "error");
-      showToast(`启动失败: ${result.error}`, "error");
-    }
-  },
-
-  stopProject: async (id) => {
-    const projectId = String(id);
-    const project = get().projects.find((p) => p.id === projectId);
-
-    statusStore.set(projectId, "stopped");
-    const result = await window.electronAPI.stopProject(projectId);
-
-    showToast(
-      result.success
-        ? `已停止 ${project?.name || projectId}`
-        : `停止失败: ${result.error}`,
-      result.success ? "success" : "error",
-    );
-  },
-
-  runDebugCommand: async (projectId) => {
-    const debugCommand = get().debugCommand;
-    if (!projectId || !debugCommand.trim()) return;
-    const result = await window.electronAPI.runProjectCommand(
-      projectId,
-      debugCommand.trim(),
-    );
-    if (!result.success) {
-      showToast(
-        `命令执行失败: ${result.error || `exit ${result.code}`}`,
-        "error",
-      );
-    }
-  },
 
   startMock: async (serviceId) => {
     const { id, name, paneId } = resolveService(serviceId);
@@ -185,22 +134,14 @@ export const useRunnerStore = create((set, get) => ({
     }
   },
 
-  refreshProjects: async () => {
-    const projectData = await window.electronAPI.getProjects();
-    const nextProjects = projectData || [];
-    set({ projects: nextProjects });
-
+  /** 同步当前已运行的 Mock 服务状态（窗口初始化 / 刷新时调用） */
+  syncRunningMocks: async () => {
     const mockServices = useAppConfigStore.getState().appConfig.mockServices || [];
     const mockEntries = mockServices.map((s) => {
       const pid = mockPaneId(s.id);
       return [pid, statusStore.get(pid)];
     });
-
-    statusStore.setMany([
-      ...mockEntries,
-      [CLEAN_ID, statusStore.get(CLEAN_ID)],
-      ...nextProjects.map((p) => [p.id, statusStore.get(p.id)]),
-    ]);
+    if (mockEntries.length) statusStore.setMany(mockEntries);
 
     const running = await window.electronAPI.getRunning();
     if ((running || []).length > 0) {
@@ -209,7 +150,7 @@ export const useRunnerStore = create((set, get) => ({
   },
 }));
 
-// ─── 模块初始化：IPC 监听 + 首次拉项目列表 ────────────────────────────────────
+// ─── 模块初始化：IPC 监听 + 首次同步运行态 ────────────────────────────────────
 
 if (typeof window !== "undefined" && window.electronAPI && !window.__RUNNER_WIRED__) {
   window.electronAPI.onProcessStatus(({ projectId, status }) => {
@@ -222,29 +163,15 @@ if (typeof window !== "undefined" && window.electronAPI && !window.__RUNNER_WIRE
       );
     }
     statusStore.set(projectId, status);
-
-    if (projectId === CLEAN_ID && status === "stopped") {
-      showToast("Monorepo 清理完成 ✨", "success");
-    }
-    if (projectId === CLEAN_ID && status === "error") {
-      showToast("清理出错，请查看日志", "error");
-    }
   });
 
-  useRunnerStore.getState().refreshProjects();
+  useRunnerStore.getState().syncRunningMocks();
 
   window.__RUNNER_WIRED__ = true;
 }
 
 // ─── 便捷 API ────────────────────────────────────────────────────────────────
 
-export const useProjects = () => useRunnerStore((s) => s.projects);
-export const useDebugCommand = () => useRunnerStore((s) => s.debugCommand);
-
-export const setDebugCommand = (v) => useRunnerStore.getState().setDebugCommand(v);
-export const startProject = (id) => useRunnerStore.getState().startProject(id);
-export const stopProject = (id) => useRunnerStore.getState().stopProject(id);
-export const runDebugCommand = (id) => useRunnerStore.getState().runDebugCommand(id);
 export const startMock = (serviceId) => useRunnerStore.getState().startMock(serviceId);
 export const stopMock = (serviceId) => useRunnerStore.getState().stopMock(serviceId);
 export const refreshMockStatus = (serviceId) =>
@@ -255,4 +182,4 @@ export const generateMockSpec = (serviceId) =>
   useRunnerStore.getState().generateMockSpec(serviceId);
 export const useGeneratingMockSpec = (serviceId = DEFAULT_MOCK_SERVICE_ID) =>
   useRunnerStore((s) => Boolean(s.generatingMockSpecs[serviceId]));
-export const refreshProjects = () => useRunnerStore.getState().refreshProjects();
+export const syncRunningMocks = () => useRunnerStore.getState().syncRunningMocks();

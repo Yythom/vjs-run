@@ -1,19 +1,16 @@
 import LogTerminal from "../components/log-terminal";
 import * as logStore from "../stores/log-store";
 import { showToast } from "../utils/toast";
-import { isEnterKey } from "../utils/keyboard";
 import clsx from "../utils/clsx";
 
 /**
- * 通用的「右侧详情面板」外壳：顶部 meta + 终端 + 可选 debug 输入。
- * 不绑定具体业务（项目 / mock），由调用方组装 detail + handlers。
+ * 日志详情面板外壳：顶部 meta + 终端 + 导出 / 清空 / 启停按钮。
  */
 export default function DetailPanel({
   paneKey,
   detail,
   primaryAction, // { label, onClick, variant }，启动或停止按钮；variant 为 "stop" 时显示停止样式
   onClearLog,
-  debugInput, // 可选：{ value, onChange, onRun, placeholder }
   extraActions, // 可选：自定义的额外操作按钮
 }) {
   const handleExportLog = async () => {
@@ -108,38 +105,6 @@ export default function DetailPanel({
         style={{ background: "#fafbfc" }}
       >
         <LogTerminal paneKey={paneKey} logTitle={detail.logTitle} />
-
-        {debugInput && (
-          <div
-            className="shrink-0 flex items-center gap-2 px-3.5 py-2 border-t border-border bg-slate-50"
-          >
-            <input
-              value={debugInput.value}
-              onChange={(e) => debugInput.onChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (isEnterKey(e)) {
-                  debugInput.onRun();
-                  e.target.value = "";
-                }
-              }}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={debugInput.placeholder}
-              className="flex-1 min-w-0 bg-white border border-slate-200 rounded-md px-3 py-1.5 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-sky-500 font-mono transition-colors"
-            />
-            <button
-              type="button"
-              onClick={debugInput.onRun}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-all bg-sky-600 text-white hover:bg-sky-700 shadow-2xs"
-            >
-              <svg className="w-2.5 h-2.5 fill-current" viewBox="0 0 24 24">
-                <path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z" />
-              </svg>
-              <span>执行</span>
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

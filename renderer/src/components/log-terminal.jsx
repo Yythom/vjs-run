@@ -82,8 +82,8 @@ export default function LogTerminal({ paneKey, className, style, logTitle }) {
     const initial = logStore.get(paneKey);
     if (initial) {
       term.write(initial);
-    } else if (window.electronAPI?.getProjectLog) {
-      window.electronAPI.getProjectLog(paneKey).then((history) => {
+    } else if (window.electronAPI?.getLog) {
+      window.electronAPI.getLog(paneKey).then((history) => {
         if (history) {
           logStore.append(paneKey, history);
         }

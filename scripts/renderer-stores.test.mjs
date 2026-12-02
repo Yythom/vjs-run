@@ -110,11 +110,7 @@ const apiImpl = {
   updateMockService: async () => ({ success: true, config: null }),
   setDefaultMockService: async () => ({ success: true, config: null }),
   deleteMockService: async () => ({ success: true, config: null }),
-  getProjects: async () => [{ id: "repo:web", name: "Web" }],
   getRunning: async () => ["__mock__:svc-b"],
-  startProject: async () => ({ success: true }),
-  stopProject: async () => ({ success: true }),
-  runProjectCommand: async () => ({ success: true }),
   startMock: async () => ({ success: true }),
   stopMock: async () => ({ success: true }),
   refreshMockStatus: async () => ({ success: true, status: "running", running: { url: "http://127.0.0.1:3002", ownerLabel: "命令行" } }),
@@ -524,40 +520,21 @@ test("runner-store.js 全分支：startMock / stopMock 失败与双击防重入 
   apiImpl.generateMockSpec = async () => ({ success: false, error: "超时" });
   await runnerStore.generateMockSpec("svc-b");
 
-  // onProcessStatus error 写红色提示条 + CLEAN_ID 提示
+  // onProcessStatus error 写红色提示条
   listeners.processStatus.forEach((cb) => cb({ projectId: "__mock__:svc-b", status: "error" }));
   assert.equal(statusStore.get("__mock__:svc-b"), "error");
   assert.match(logStore.get("__mock__:svc-b"), /启动失败/);
-  listeners.processStatus.forEach((cb) => cb({ projectId: "__clean__", status: "stopped" }));
-  listeners.processStatus.forEach((cb) => cb({ projectId: "__clean__", status: "error" }));
 
-  // project 相关 action + debugCommand（含无 error 走 code）+ 未知项目 + 空 mockServices 兜底
-  await runnerStore.refreshProjects();
-  assert.equal(runnerStore.useProjects().length, 1);
-  runnerStore.setDebugCommand("pnpm lint");
-  assert.equal(runnerStore.useDebugCommand(), "pnpm lint");
-  apiImpl.runProjectCommand = async () => ({ success: false, code: 2 });
-  await runnerStore.runDebugCommand("repo:web");
-  await runnerStore.runDebugCommand("", "");
-  apiImpl.startProject = async () => ({ success: false, error: "fail" });
-  await runnerStore.startProject("repo:web");
-  await runnerStore.startProject("unknown:proj");
-  assert.equal(statusStore.get("repo:web"), "error");
-  apiImpl.stopProject = async () => ({ success: true });
-  await runnerStore.stopProject("repo:web");
-  await runnerStore.stopProject("unknown:proj");
-  assert.equal(statusStore.get("repo:web"), "stopped");
-  apiImpl.stopProject = async () => ({ success: false, error: "err" });
-  await runnerStore.stopProject("repo:web");
+  // syncRunningMocks 同步运行态 + appConfig.mockServices 缺省 + getRunning 返回 null + resolveService 缺省兜底
+  await runnerStore.syncRunningMocks();
+  assert.equal(statusStore.get("__mock__:svc-b"), "running");
 
-  // appConfig.mockServices 缺省 + getProjects/getRunning 返回 null + resolveService 缺省兜底
   appConfigStore.replaceAppConfig({ defaultMockServiceId: "default" });
   apiImpl.startMock = async () => ({ success: true });
   await runnerStore.startMock();
   await runnerStore.startMock("ghost");
-  apiImpl.getProjects = async () => null;
   apiImpl.getRunning = async () => null;
-  await runnerStore.refreshProjects();
+  await runnerStore.syncRunningMocks();
   apiImpl.refreshAllMockStatuses = async () => ({ success: true });
   await runnerStore.refreshAllMockStatuses();
 });

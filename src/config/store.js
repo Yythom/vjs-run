@@ -72,7 +72,7 @@ export function reloadConfig() {
 
 /**
  * 恢复出厂配置：清空 config.json（electron-store 回落到构造时的 defaults），
- * 并刷新内存里的 live config。会丢失所有项目 / 仓库 / mock 设置，调用方需二次确认。
+ * 并刷新内存里的 live config。会丢失所有 mock 设置，调用方需二次确认。
  */
 export function resetStore() {
   if (store) store.clear();

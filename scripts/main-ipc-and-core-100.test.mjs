@@ -1,6 +1,6 @@
 // 主进程配置存储 / Mock 核心 / IPC 全量单元测试（通过 Node 24 registerHooks 隔离模拟 Electron）：
 // 覆盖 src/config/{normalize,store}.js、src/mock/{service-id,recorder,service,daemon-client,ipc}.js、
-// src/ipc/{config,project,cleanup}.js。
+// src/ipc/{config,app,cleanup}.js。
 
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -38,9 +38,6 @@ const electronState = {
   clearStorageThrows: false,
   clearCacheThrows: false,
   windowsOpened: [],
-  startedProjects: [],
-  stoppedProcesses: [],
-  runningProcessIds: [],
 };
 globalThis.__MAIN100__ = { ipcHandlers, sentMessages, state: electronState };
 
@@ -49,7 +46,6 @@ registerHooks({
     if (specifier === "electron") return { url: "mock:electron", shortCircuit: true };
     if (specifier === "electron-store") return { url: "mock:electron-store", shortCircuit: true };
     if (specifier.endsWith("/services/window.js")) return { url: "mock:window", shortCircuit: true };
-    if (specifier.endsWith("/process-manager.js")) return { url: "mock:process-manager", shortCircuit: true };
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
@@ -143,19 +139,6 @@ registerHooks({
         `,
       };
     }
-    if (url === "mock:process-manager") {
-      return {
-        format: "module",
-        shortCircuit: true,
-        source: `
-          const { state } = globalThis.__MAIN100__;
-          export function getRunningIds() { return [...state.runningProcessIds]; }
-          export async function startProject(project, repo) { state.startedProjects.push({ project, repo }); }
-          export function stopProcess(id) { state.stoppedProcesses.push(id); }
-          export function stopAllProcesses() { state.stoppedProcesses.push("__ALL__"); }
-        `,
-      };
-    }
     return nextLoad(url, context);
   },
 });
@@ -164,14 +147,14 @@ const chokidar = (await import("chokidar")).default;
 const { DEFAULT_CONFIG } = await import("../src/config/defaults.js");
 DEFAULT_CONFIG.mockRulesFile = path.join(ROOT_TMP, "mock-assets", "mock-rules.json");
 DEFAULT_CONFIG.mockDataDir = path.join(ROOT_TMP, "mock-assets", "mock-data");
-const { applyFlatMockPatch, normalizeConfig, normalizeGroup } = await import("../src/config/normalize.js");
+const { applyFlatMockPatch, normalizeConfig } = await import("../src/config/normalize.js");
 const storeMod = await import("../src/config/store.js");
 const { createMockServiceId } = await import("../src/mock/service-id.js");
 const recorderMod = await import("../src/mock/recorder.js");
 const daemonClient = await import("../src/mock/daemon-client.js");
 const mockServiceMod = await import("../src/mock/service.js");
 const { registerConfigIpc } = await import("../src/ipc/config.js");
-const { registerProjectIpc } = await import("../src/ipc/project.js");
+const { registerAppIpc } = await import("../src/ipc/app.js");
 const { registerCleanupIpc } = await import("../src/ipc/cleanup.js");
 const { registerMockIpc } = await import("../src/mock/ipc.js");
 const { ensureUserMockAssets } = await import("../src/mock/user-assets.js");
@@ -252,25 +235,13 @@ test("service-id / normalize / recorder 补齐 100% 分支", (t) => {
     nowMock.mock.restore();
   }
 
-  // normalize.js: 空白 key/name/label/host/[]、projects 含 undefined、applyFlatMockPatch 缺省 defaultMockServiceId、rangeTest 兜底
-  const g = normalizeGroup({
-    key: "   ",
-    label: "   ",
-    projects: [undefined, { key: "   ", name: "   ", command: "pnpm dev" }],
-  });
-  assert.equal(g.key, "repo-1");
-  assert.equal(g.label, "repo-1");
-  assert.equal(g.projects[0].key, "project-1");
-  assert.equal(g.projects[1].key, "project-2");
-  assert.equal(g.projects[1].name, "project-2");
-
+  // normalize.js: 空白 id/name/host/[]、applyFlatMockPatch 缺省 defaultMockServiceId
   const cfg = normalizeConfig({
     mockServices: [
       { id: "   ", name: "   ", host: "   ", port: 3002 },
       { id: "   ", name: "   ", host: "[]", port: 3003 },
     ],
     watchedPorts: "not-array",
-    rangeTest: null,
   });
   assert.equal(cfg.mockServices[0].id, "default");
   assert.equal(cfg.mockServices[1].id, "svc-2");
@@ -366,9 +337,9 @@ test("config/store.js：initStore / watchExternalChanges / onExternalConfigChang
   }
 });
 
-// ─── 3. src/ipc/config.js + src/ipc/project.js + src/ipc/cleanup.js ──────────
+// ─── 3. src/ipc/config.js + src/ipc/app.js + src/ipc/cleanup.js ──────────────
 
-test("ipc/config.js + ipc/project.js + ipc/cleanup.js 全分支", async (t) => {
+test("ipc/config.js + ipc/app.js + ipc/cleanup.js 全分支", async (t) => {
   const watchers = [];
   const watchMock = t.mock.method(chokidar, "watch", () => {
     const ee = new EventEmitter();
@@ -383,7 +354,7 @@ test("ipc/config.js + ipc/project.js + ipc/cleanup.js 全分支", async (t) => {
     storeMod.saveConfig({ mockRulesFile: defRulesFile });
     const w = watchers.at(-1);
     registerConfigIpc();
-    registerProjectIpc();
+    registerAppIpc();
     registerCleanupIpc();
 
     // ── config IPC ──
@@ -392,20 +363,15 @@ test("ipc/config.js + ipc/project.js + ipc/cleanup.js 全分支", async (t) => {
 
     const p0 = await freePort();
     const p1 = await freePort();
-    const repoDir = path.join(ROOT_TMP, "repo-web");
-    fs.mkdirSync(repoDir, { recursive: true });
+    const specDir = path.join(ROOT_TMP, "spec-dir");
+    fs.mkdirSync(specDir, { recursive: true });
     const setRes = await invoke("set-config", {
-      frontendProjectGroups: [
-        { key: "web", label: "Web", path: repoDir, projects: [{ key: "app", name: "App", command: "pnpm dev" }] },
-        { key: "empty", label: "Empty", path: repoDir, projects: [{ key: "p2", name: "P2", command: "pnpm dev" }] },
-      ],
       mockServices: [
         { id: "default", name: "默认", host: "127.0.0.1", port: p0, specPath: "" },
         { id: "svc-b", name: "服务B", host: "127.0.0.1", port: p1, specPath: "" },
       ],
     });
     assert.equal(setRes.success, true);
-    assert.ok(electronState.stoppedProcesses.includes("__ALL__"));
 
     // 外部删除 svc-b 触发 onExternalConfigChange 分支
     const cfgFile = path.join(ROOT_TMP, "config.json");
@@ -415,11 +381,10 @@ test("ipc/config.js + ipc/project.js + ipc/cleanup.js 全分支", async (t) => {
     w.emit("change");
     assert.equal(storeMod.getConfig().mockServices.length, 1);
 
-    // ── project IPC ──
-    assert.equal(typeof (await invoke("get-project-log", "web:app")), "string");
-    await invoke("open-logs-window");
+    // ── app IPC ──
+    assert.equal(typeof (await invoke("get-log", "__mock__")), "string");
     await invoke("open-window", "/mock-services");
-    assert.deepEqual(electronState.windowsOpened, ["/projects/logs", "/mock-services"]);
+    assert.deepEqual(electronState.windowsOpened, ["/mock-services"]);
 
     assert.equal((await invoke("open-external", "https://example.com")).success, true);
     assert.equal((await invoke("open-external", "file:///etc/passwd")).success, false);
@@ -429,18 +394,7 @@ test("ipc/config.js + ipc/project.js + ipc/cleanup.js 全分支", async (t) => {
     const closeHandler = ipcHandlers.get("close-window");
     await closeHandler({ sender: {} }); // win 为 null 早退
 
-    const projects = await invoke("get-projects");
-    assert.equal(projects.length, 2);
-    electronState.runningProcessIds = ["web:app"];
-    assert.ok((await invoke("get-running")).includes("web:app"));
-
-    assert.equal((await invoke("start-project", "missing")).success, false);
-    // 路径未配置（通过直接改内存配置测试）
-    const emptyProj = storeMod.getConfig().frontendProjectGroups[1];
-    emptyProj.path = "";
-    assert.equal((await invoke("start-project", "empty:p2")).success, false);
-    assert.equal((await invoke("start-project", "web:app")).success, true);
-    assert.equal((await invoke("stop-project", "web:app")).success, true);
+    assert.ok(Array.isArray(await invoke("get-running")));
 
     assert.equal((await invoke("open-directory", "")).success, false);
     const newDir = path.join(ROOT_TMP, "auto-created-dir");
@@ -452,8 +406,8 @@ test("ipc/config.js + ipc/project.js + ipc/cleanup.js 全分支", async (t) => {
 
     electronState.openDialogRes = { canceled: true, filePaths: [] };
     assert.equal(await invoke("select-directory"), null);
-    electronState.openDialogRes = { canceled: false, filePaths: [repoDir] };
-    assert.equal(await invoke("select-directory"), repoDir);
+    electronState.openDialogRes = { canceled: false, filePaths: [specDir] };
+    assert.equal(await invoke("select-directory"), specDir);
 
     // ── cleanup IPC ──
     fs.mkdirSync(path.join(ROOT_TMP, "Cache", "sub"), { recursive: true });

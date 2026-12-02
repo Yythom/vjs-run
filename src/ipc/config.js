@@ -9,7 +9,6 @@ import {
   saveConfig,
 } from "../config/store.js";
 import { sendLog, sendStatus, sendToAllWindows } from "../ui-channel.js";
-import { stopAllProcesses } from "../process-manager.js";
 import { forgetMockClient, mockPaneId } from "../mock/service.js";
 import { stopRecording } from "../mock/recorder.js";
 
@@ -35,10 +34,6 @@ export function registerConfigIpc() {
   }));
 
   ipcSafe("set-config", async (_, partial) => {
-    if (partial.frontendProjectGroups) {
-      stopAllProcesses();
-    }
-
     const next = saveConfig(partial);
     const payload = { ...next, _appVersion: app.getVersion() };
     // 同步通知其它窗口（例如独立打开的副日志窗口），确保服务名/端口等展示即时刷新

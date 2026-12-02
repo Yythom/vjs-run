@@ -9,72 +9,6 @@ import {
   isValidMockServiceId,
 } from "../mock/service-id.js";
 
-export function buildProjectId(groupKey, project) {
-  return `${groupKey}:${project.key || project.name}`;
-}
-
-
-
-function normalizeProject(project = {}, index = 0) {
-  const key =
-    String(project.key || project.name || `project-${index + 1}`).trim() ||
-    `project-${index + 1}`;
-  const name = String(project.name || key).trim() || key;
-  return {
-    key,
-    name,
-    command: String(project.command || "").trim(),
-  };
-}
-
-export function normalizeGroup(group = {}, index = 0) {
-  const key =
-    String(group.key || `repo-${index + 1}`).trim() || `repo-${index + 1}`;
-  return {
-    key,
-    label: String(group.label || key).trim() || key,
-    path: String(group.path || group.defaultPath || "").trim(),
-    projects: Array.isArray(group.projects)
-      ? group.projects.map((project, projectIndex) =>
-          normalizeProject(project, projectIndex),
-        )
-      : [],
-  };
-}
-
-function validateFrontendProjectGroups(groups = []) {
-  const seenGroupKeys = new Set();
-  for (const group of groups) {
-    if (!group.key) throw new Error("Repo key 不能为空");
-    if (!group.label) throw new Error(`Repo ${group.key} 的名称不能为空`);
-    if (!group.path) throw new Error(`Repo ${group.label} 的路径不能为空`);
-    if (seenGroupKeys.has(group.key)) {
-      throw new Error(`Repo key 重复: ${group.key}`);
-    }
-    seenGroupKeys.add(group.key);
-
-    const seenProjectIds = new Set();
-    for (const project of group.projects || []) {
-      if (!project.key) {
-        throw new Error(`Repo ${group.label} 存在项目 key 为空`);
-      }
-      if (!project.name) {
-        throw new Error(`Repo ${group.label} 存在项目名称为空`);
-      }
-      if (!project.command) {
-        throw new Error(
-          `Repo ${group.label} 下项目 ${project.name} 的命令不能为空`,
-        );
-      }
-      const projectId = buildProjectId(group.key, project);
-      if (seenProjectIds.has(projectId)) {
-        throw new Error(`Repo ${group.label} 下项目 id 重复: ${projectId}`);
-      }
-      seenProjectIds.add(projectId);
-    }
-  }
-}
-
 function normalizeSidebarWidth(value) {
   const width = Number(value || DEFAULT_CONFIG.sidebarWidth);
   if (!Number.isFinite(width)) return DEFAULT_CONFIG.sidebarWidth;
@@ -215,12 +149,6 @@ export function applyFlatMockPatch(baseRaw = {}, partial = {}) {
  * 避免首次启动用户还没填路径就把整个 config 加载链炸掉。
  */
 export function normalizeConfig(raw = {}) {
-  const frontendProjectGroups = Array.isArray(raw.frontendProjectGroups)
-    ? raw.frontendProjectGroups.map((group, index) => normalizeGroup(group, index))
-    : [];
-
-  validateFrontendProjectGroups(frontendProjectGroups);
-
   const mockServices = Array.isArray(raw.mockServices)
     ? raw.mockServices.map((svc, index) => normalizeMockService(svc, index))
     : [flatMockFieldsToService(raw)];
@@ -242,7 +170,6 @@ export function normalizeConfig(raw = {}) {
     : DEFAULT_CONFIG.watchedPorts;
 
   return {
-    frontendProjectGroups,
     mockServices,
     defaultMockServiceId,
     // 兼容旧版顶层 mock 字段：与默认服务保持一致
@@ -259,22 +186,5 @@ export function normalizeConfig(raw = {}) {
     mockVjToken: primary.vjToken,
     sidebarWidth: normalizeSidebarWidth(raw.sidebarWidth),
     watchedPorts,
-    rangeTest: normalizeRangeTest(raw.rangeTest),
-  };
-}
-
-// 改动测试台设置：几项都是字符串，留空就回默认（provider 和 model 要成对才有意义）
-export function normalizeRangeTest(raw = {}) {
-  const def = DEFAULT_CONFIG.rangeTest;
-  const pick = (v, fallback) => String(v ?? "").trim() || fallback;
-  const provider = pick(raw?.provider, "");
-  const model = pick(raw?.model, "");
-  const paired = provider && model;
-  return {
-    provider: paired ? provider : def.provider,
-    model: paired ? model : def.model,
-    recordsDir: pick(raw?.recordsDir, def.recordsDir),
-    // skill 的安装位置因机器而异（经常是软链到 ~/.config/magpie/…），允许用户改
-    skillDir: pick(raw?.skillDir, def.skillDir),
   };
 }

@@ -5,7 +5,7 @@ import { ErrorBoundary } from "react-error-boundary";
 import AppShell from "./app-shell";
 import ErrorFallback from "./error-fallback";
 import { useAppConfigStore } from "./stores/app-config-store";
-// 副作用：import runner-store 即触发 IPC 监听挂载 + 首次刷新项目列表
+// 副作用：import runner-store 即触发 IPC 监听挂载 + 首次同步 Mock 运行态
 import "./stores/runner-store";
 import "./styles.css";
 

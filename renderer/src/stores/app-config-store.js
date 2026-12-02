@@ -19,7 +19,6 @@ const DEFAULT_MOCK_SERVICE = {
 };
 
 const DEFAULT_APP_CONFIG = {
-  frontendProjectGroups: [],
   mockServices: [{ ...DEFAULT_MOCK_SERVICE }],
   defaultMockServiceId: DEFAULT_MOCK_SERVICE_ID,
   mockSpecPath: "",
@@ -32,12 +31,6 @@ const DEFAULT_APP_CONFIG = {
   mockVjToken: "",
   sidebarWidth: 248,
   watchedPorts: [3000, 3001, 5173, 3002],
-  rangeTest: {
-    provider: "magpie",
-    model: "commandcode/deepseek/deepseek-v4.1-flash-fast[1m]",
-    recordsDir: "~/test-records",
-    skillDir: "~/.claude/skills/commit-range-test",
-  },
 };
 
 /**

@@ -33,7 +33,7 @@ const OPTIONS = [
   {
     id: "allLogs",
     label: "所有面板日志",
-    desc: "清空全部项目 / Mock 的终端输出（仅内存）",
+    desc: "清空全部 Mock 服务的终端输出（仅内存）",
     scope: "renderer",
   },
   {
@@ -51,7 +51,7 @@ const OPTIONS = [
   {
     id: "config",
     label: "全部配置（恢复出厂）",
-    desc: "清空所有项目 / 仓库 / Mock 规则与场景 / 窗口位置及本地界面状态，完成后自动重启",
+    desc: "清空所有 Mock 服务配置、规则与场景、窗口位置及本地界面状态，完成后自动重启",
     danger: true,
   },
 ];
@@ -222,7 +222,7 @@ export default function CleanupPage() {
             </div>
           ) : (
             <span className="text-slate-500">
-              提示：缓存和日志清理是非常安全的，不会影响你的配置文件和项目列表，缓存会在下次加载时自动重建。
+              提示：缓存和日志清理是非常安全的，不会影响你的配置文件和 Mock 规则，缓存会在下次加载时自动重建。
             </span>
           )}
         </div>

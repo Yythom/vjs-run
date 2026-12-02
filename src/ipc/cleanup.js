@@ -141,8 +141,8 @@ async function resetMockData({ reseedConfigured = true } = {}) {
   }
 }
 
-// 清空渲染层 localStorage（zustand persist 的 project-tabs-store、sidebar.repoCollapsed
-// 等 UI 状态）。这些不在 config.json 里，只清 config.json 的话重启后 UI 会从
+// 清空渲染层 localStorage（如当前选中的 Mock 服务等 UI 状态）。
+// 这些不在 config.json 里，只清 config.json 的话重启后 UI 会从
 // localStorage 恢复出残留状态，让「恢复出厂」看起来没生效。
 async function clearRendererLocalStorage() {
   await session.defaultSession.clearStorageData({ storages: ["localstorage"] });

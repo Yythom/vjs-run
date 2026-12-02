@@ -3,7 +3,6 @@
 import { BrowserWindow, app } from "electron";
 import windowStateKeeper from "electron-window-state";
 import * as uiChannel from "../ui-channel.js";
-import { stopAllProcesses } from "../process-manager.js";
 import { PRELOAD_PATH, RENDERER_INDEX_HTML } from "../paths.js";
 
 import { pathToFileURL } from "node:url";
@@ -58,7 +57,6 @@ export function createWindow() {
 
   mainWindow.on("closed", () => {
     uiChannel.removeWindow(mainWindow);
-    stopAllProcesses();
   });
 
   return mainWindow;

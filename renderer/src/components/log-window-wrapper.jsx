@@ -14,7 +14,6 @@ export default function LogWindowWrapper({
   title,
   route,
   modalClassName = "w-[96vw] h-[92vh] max-w-7xl",
-  onModalCloseCheck, // 可选：关闭前的检查（如清理中禁止关闭）
   children,
 }) {
   const location = useLocation();
@@ -30,9 +29,6 @@ export default function LogWindowWrapper({
 
   const handleClose = () => {
     if (isModal) {
-      if (onModalCloseCheck && !onModalCloseCheck()) {
-        return;
-      }
       close();
     } else {
       window.electronAPI.closeWindow();
